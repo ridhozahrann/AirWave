@@ -161,7 +161,8 @@ fun ChannelScreen(
         item {
             KeyScoresRow(
                 band = state.selectedBand,
-                scores = analysis.scores
+                scores = analysis.scores,
+                connectedChannel = state.connected?.takeIf { it.band == state.selectedBand }?.channel
             )
         }
 
@@ -338,7 +339,11 @@ private fun WarningCard(warning: ConfigWarning) {
 }
 
 @Composable
-private fun KeyScoresRow(band: WifiBand, scores: List<ChannelScore>) {
+private fun KeyScoresRow(
+    band: WifiBand,
+    scores: List<ChannelScore>,
+    connectedChannel: Int?
+) {
     val keyScores = if (band == WifiBand.BAND_24_GHZ) {
         scores.filter { it.channel in listOf(1, 6, 11) }
     } else {
@@ -353,13 +358,19 @@ private fun KeyScoresRow(band: WifiBand, scores: List<ChannelScore>) {
     ) {
         keyScores.forEach { score ->
             val color = semantic.colorFor(score.level)
+            val isActive = score.channel == connectedChannel
+            val borderColor = when {
+                score.isRecommended -> semantic.good
+                isActive -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.outlineVariant
+            }
             Surface(
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(
-                    width = if (score.isRecommended) 1.5.dp else 1.dp,
-                    color = if (score.isRecommended) semantic.good else MaterialTheme.colorScheme.outlineVariant
+                    width = if (score.isRecommended || isActive) 1.5.dp else 1.dp,
+                    color = borderColor
                 )
             ) {
                 Column(
@@ -374,9 +385,9 @@ private fun KeyScoresRow(band: WifiBand, scores: List<ChannelScore>) {
                         color = if (score.isRecommended) semantic.good else MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Padat ${score.congestionScore}%",
+                        text = if (isActive) "Padat ${score.congestionScore}% · Aktif" else "Padat ${score.congestionScore}%",
                         style = MaterialTheme.typography.labelSmall.tabular(),
-                        color = color
+                        color = if (isActive && !score.isRecommended) MaterialTheme.colorScheme.primary else color
                     )
                 }
             }

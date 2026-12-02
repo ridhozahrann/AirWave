@@ -14,6 +14,7 @@ import kotlin.math.roundToInt
 
 object ChannelAnalyzer {
 
+    private const val SWITCH_HYSTERESIS_POINTS = 10
     private val channels24Ghz = (1..13).toList()
     private val preferredNonOverlapping24Ghz = listOf(1, 6, 11)
     private val standardNonDfs5Ghz = listOf(36, 40, 44, 48, 149, 153, 157, 161, 165)
@@ -27,9 +28,8 @@ object ChannelAnalyzer {
             .filter { it.band == band && it.channel > 0 }
             .sortedByDescending { it.rssiDbm }
 
-        val connectedBssid = connected?.bssid?.lowercase()
-        val interferingNetworks = networksInBand.filter { ap ->
-            connectedBssid == null || ap.bssid.lowercase() != connectedBssid
+        val interferingNetworks = networksInBand.filterNot { ap ->
+            isOwnRouterAp(ap, connected)
         }
 
         return when (band) {
@@ -45,6 +45,61 @@ object ChannelAnalyzer {
                 networksInBand = networksInBand
             )
         }
+    }
+
+    internal fun isOwnRouterAp(ap: ScannedWifiAp, connected: ConnectedWifiInfo?): Boolean {
+        if (ap.isConnected) return true
+        if (connected == null) return false
+
+        val connectedBssid = connected.bssid
+        if (connectedBssid != null && ap.bssid.equals(connectedBssid, ignoreCase = true)) {
+            return true
+        }
+
+        // Fallback when BSSID is redacted: match same SSID on same band and channel
+        if (connectedBssid == null &&
+            !connected.ssid.startsWith("Wi-Fi Terhubung") &&
+            ap.ssid.equals(connected.ssid, ignoreCase = true) &&
+            ap.band == connected.band &&
+            ap.channel == connected.channel
+        ) {
+            return true
+        }
+
+        // Exclude co-located Virtual APs (multi-SSID / hidden guest VAP) on the same physical radio
+        if (connectedBssid != null &&
+            ap.band == connected.band &&
+            ap.channel == connected.channel &&
+            abs(ap.rssiDbm - connected.rssiDbm) <= 6 &&
+            isSamePhysicalRadioBssid(ap.bssid, connectedBssid)
+        ) {
+            return true
+        }
+
+        return false
+    }
+
+    internal fun isSamePhysicalRadioBssid(bssidA: String, bssidB: String): Boolean {
+        val a = parseMacOctets(bssidA) ?: return false
+        val b = parseMacOctets(bssidB) ?: return false
+        return (a[0] and 0xFC) == (b[0] and 0xFC) &&
+            a[1] == b[1] &&
+            a[2] == b[2] &&
+            a[3] == b[3] &&
+            a[4] == b[4] &&
+            (a[5] and 0xF0) == (b[5] and 0xF0)
+    }
+
+    private fun parseMacOctets(bssid: String): IntArray? {
+        val parts = bssid.trim().split(":")
+        if (parts.size != 6) return null
+        val out = IntArray(6)
+        for (i in 0 until 6) {
+            val v = parts[i].toIntOrNull(16) ?: return null
+            if (v !in 0..255) return null
+            out[i] = v
+        }
+        return out
     }
 
     private fun analyze24Ghz(
@@ -84,7 +139,16 @@ object ChannelAnalyzer {
                 .thenByDescending { it.first == connectedInBand?.channel }
                 .thenBy { it.first }
         )
-        val recommendedChannel = bestCandidate?.first ?: 1
+        val currentCandidate = candidatePool.firstOrNull { it.first == connectedInBand?.channel }
+        val recommendedChannel = if (
+            currentCandidate != null &&
+            bestCandidate != null &&
+            (currentCandidate.second - bestCandidate.second) < SWITCH_HYSTERESIS_POINTS
+        ) {
+            currentCandidate.first
+        } else {
+            bestCandidate?.first ?: 1
+        }
 
         val scores = rawScores.map { (channel, score, counts) ->
             ChannelScore(
@@ -99,11 +163,21 @@ object ChannelAnalyzer {
         }
 
         val bestScoreObj = scores.first { it.channel == recommendedChannel }
+        val currentScoreObj = connectedInBand?.let { conn -> scores.firstOrNull { it.channel == conn.channel } }
         val neighborTotal = interferingNetworks.size
-        val recommendationTitle = "Saran Terbaik: Gunakan Channel $recommendedChannel"
-        val recommendationReason = build24GhzReason(
+        val recommendationTitle = when {
+            connectedInBand?.channel == recommendedChannel ->
+                "Channel $recommendedChannel Sudah Optimal"
+            connectedInBand != null ->
+                "Saran Terbaik: Pindah ke Channel $recommendedChannel"
+            else ->
+                "Saran Terbaik: Gunakan Channel $recommendedChannel"
+        }
+        val recommendationReason = buildRecommendationReason(
+            bandLabel = "2.4 GHz",
             recommendedChannel = recommendedChannel,
             bestScore = bestScoreObj,
+            currentScore = currentScoreObj,
             neighborTotal = neighborTotal,
             connectedInBand = connectedInBand
         )
@@ -170,7 +244,16 @@ object ChannelAnalyzer {
                 .thenByDescending { it.first == connectedInBand?.channel }
                 .thenBy { it.first }
         )
-        val recommendedChannel = bestCandidate?.first
+        val currentCandidate = pool.firstOrNull { it.first == connectedInBand?.channel }
+        val recommendedChannel = if (
+            currentCandidate != null &&
+            bestCandidate != null &&
+            (currentCandidate.second - bestCandidate.second) < SWITCH_HYSTERESIS_POINTS
+        ) {
+            currentCandidate.first
+        } else {
+            bestCandidate?.first
+        }
 
         val scores = rawScores.map { (channel, score, counts) ->
             ChannelScore(
@@ -185,20 +268,27 @@ object ChannelAnalyzer {
         }
 
         val bestScoreObj = scores.firstOrNull { it.channel == recommendedChannel }
-        val recommendationTitle = if (recommendedChannel != null) {
-            "Saran Terbaik: Gunakan Channel $recommendedChannel"
-        } else {
-            "Belum ada data channel 5 GHz"
-        }
-        val recommendationReason = when {
-            recommendedChannel == null || bestScoreObj == null ->
-                "Pindai ulang jaringan untuk melihat kepadatan 5 GHz di sekitar Anda."
-            interferingNetworks.isEmpty() ->
-                "Tidak ada Wi-Fi 5 GHz tetangga yang terdeteksi. Channel $recommendedChannel (non-DFS) sangat lega."
+        val currentScoreObj = connectedInBand?.let { conn -> scores.firstOrNull { it.channel == conn.channel } }
+        val recommendationTitle = when {
+            recommendedChannel == null -> "Belum ada data channel 5 GHz"
             connectedInBand?.channel == recommendedChannel ->
-                "Wi-Fi Anda sudah di Channel $recommendedChannel yang paling sepi (${bestScoreObj.overlappingApCount} jaringan tumpang tindih dari ${interferingNetworks.size} AP 5 GHz sekitar)."
+                "Channel $recommendedChannel Sudah Optimal"
+            connectedInBand != null ->
+                "Saran Terbaik: Pindah ke Channel $recommendedChannel"
             else ->
-                "Channel $recommendedChannel paling sedikit bertabrakan dengan ${interferingNetworks.size} Wi-Fi 5 GHz di sekitar Anda dan aman tanpa batasan radar DFS."
+                "Saran Terbaik: Gunakan Channel $recommendedChannel"
+        }
+        val recommendationReason = if (recommendedChannel == null || bestScoreObj == null) {
+            "Pindai ulang jaringan untuk melihat kepadatan 5 GHz di sekitar Anda."
+        } else {
+            buildRecommendationReason(
+                bandLabel = "5 GHz",
+                recommendedChannel = recommendedChannel,
+                bestScore = bestScoreObj,
+                currentScore = currentScoreObj,
+                neighborTotal = interferingNetworks.size,
+                connectedInBand = connectedInBand
+            )
         }
 
         val warnings = buildWarnings(
@@ -219,22 +309,31 @@ object ChannelAnalyzer {
         )
     }
 
-    private fun build24GhzReason(
+    private fun buildRecommendationReason(
+        bandLabel: String,
         recommendedChannel: Int,
         bestScore: ChannelScore,
+        currentScore: ChannelScore?,
         neighborTotal: Int,
         connectedInBand: ConnectedWifiInfo?
     ): String {
-        if (neighborTotal == 0) {
-            return "Belum ada Wi-Fi 2.4 GHz tetangga yang terdeteksi. Channel $recommendedChannel aman digunakan."
-        }
         if (connectedInBand?.channel == recommendedChannel) {
-            return "Wi-Fi Anda sudah di Channel $recommendedChannel yang paling optimal (${bestScore.overlappingApCount} jaringan bertabrakan dari $neighborTotal Wi-Fi sekitar)."
+            return if (neighborTotal == 0 || bestScore.overlappingApCount == 0) {
+                "Wi-Fi Anda sudah berada di Channel $recommendedChannel dan bebas gangguan Wi-Fi tetangga. Tidak perlu mengubah setelan router."
+            } else {
+                "Wi-Fi Anda sudah berada di Channel $recommendedChannel yang paling optimal (kepadatan ${bestScore.congestionScore}%, ${bestScore.overlappingApCount} jaringan tetangga beririsan). Tidak perlu mengubah setelan router."
+            }
+        }
+        if (connectedInBand != null && currentScore != null) {
+            return "Channel saat ini (Ch ${connectedInBand.channel}, padat ${currentScore.congestionScore}%) lebih ramai dibanding Channel $recommendedChannel (padat ${bestScore.congestionScore}%)."
+        }
+        if (neighborTotal == 0) {
+            return "Belum ada Wi-Fi $bandLabel tetangga yang terdeteksi. Channel $recommendedChannel aman digunakan."
         }
         return if (bestScore.overlappingApCount == 0) {
-            "Bebas tabrakan langsung dari $neighborTotal Wi-Fi 2.4 GHz di sekitar Anda."
+            "Bebas tabrakan langsung dari $neighborTotal Wi-Fi $bandLabel di sekitar Anda."
         } else {
-            "Paling sedikit bertabrakan (${bestScore.overlappingApCount} jaringan beririsan dari $neighborTotal Wi-Fi di sekitar Anda)."
+            "Paling sedikit bertabrakan (${bestScore.overlappingApCount} jaringan beririsan dari $neighborTotal Wi-Fi $bandLabel di sekitar Anda)."
         }
     }
 

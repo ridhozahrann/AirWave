@@ -56,6 +56,9 @@ class WifiRepository(private val context: Context) {
 
     private val recentScanTimestamps = ArrayDeque<Long>()
 
+    @Volatile
+    private var latestCallbackWifiInfo: WifiInfo? = null
+
     fun hasLocationPermission(): Boolean {
         val fineGranted = ContextCompat.checkSelfPermission(
             context,
@@ -129,14 +132,19 @@ class WifiRepository(private val context: Context) {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
-        val networkCallback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = emitCurrent()
-            override fun onLost(network: Network) = emitCurrent()
-            override fun onCapabilitiesChanged(
-                network: Network,
-                networkCapabilities: NetworkCapabilities
-            ) = emitCurrent()
-        }
+        val networkCallback = createNetworkCallback(
+            onWifiCapabilities = { info ->
+                latestCallbackWifiInfo = info
+                emitCurrent()
+            },
+            onNetworkUpdated = {
+                emitCurrent()
+            },
+            onNetworkLost = {
+                latestCallbackWifiInfo = null
+                emitCurrent()
+            }
+        )
 
         runCatching {
             connectivityManager?.registerDefaultNetworkCallback(networkCallback)
@@ -152,6 +160,7 @@ class WifiRepository(private val context: Context) {
         emitCurrent()
 
         awaitClose {
+            latestCallbackWifiInfo = null
             runCatching { context.unregisterReceiver(receiver) }
             runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
         }
@@ -186,6 +195,47 @@ class WifiRepository(private val context: Context) {
         }
     }
 
+    private fun createNetworkCallback(
+        onWifiCapabilities: (WifiInfo?) -> Unit,
+        onNetworkUpdated: () -> Unit,
+        onNetworkLost: () -> Unit
+    ): ConnectivityManager.NetworkCallback {
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO
+        } else {
+            0
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            object : ConnectivityManager.NetworkCallback(flags) {
+                override fun onAvailable(network: Network) = onNetworkUpdated()
+                override fun onLost(network: Network) = onNetworkLost()
+                override fun onCapabilitiesChanged(
+                    network: Network,
+                    networkCapabilities: NetworkCapabilities
+                ) {
+                    val info = networkCapabilities.transportInfo as? WifiInfo
+                    onWifiCapabilities(info)
+                }
+            }
+        } else {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = onNetworkUpdated()
+                override fun onLost(network: Network) = onNetworkLost()
+                override fun onCapabilitiesChanged(
+                    network: Network,
+                    networkCapabilities: NetworkCapabilities
+                ) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val info = networkCapabilities.transportInfo as? WifiInfo
+                        onWifiCapabilities(info)
+                    } else {
+                        onNetworkUpdated()
+                    }
+                }
+            }
+        }
+    }
+
     private fun buildSnapshot(lastUpdatedMillis: Long?, isThrottled: Boolean): WifiSnapshot {
         val perm = hasLocationPermission()
         val locOn = isLocationEnabled()
@@ -193,17 +243,19 @@ class WifiRepository(private val context: Context) {
 
         val rawConnected = if (wifiOn) readConnectedWifiInfo(perm) else null
         val scannedAps = if (perm && locOn && wifiOn) {
-            readScanResultsSafe(rawConnected?.bssid)
+            readScanResultsSafe(rawConnected)
         } else {
             emptyList()
         }
 
         val enrichedConnected = rawConnected?.let { info ->
-            val matchingAp = scannedAps.firstOrNull {
-                info.bssid != null && it.bssid.equals(info.bssid, ignoreCase = true)
-            }
+            val matchingAp = scannedAps.firstOrNull { it.isConnected }
+                ?: scannedAps.firstOrNull {
+                    info.bssid != null && it.bssid.equals(info.bssid, ignoreCase = true)
+                }
             if (matchingAp != null) {
                 info.copy(
+                    bssid = info.bssid ?: matchingAp.bssid.takeIf { it.isNotBlank() },
                     channelWidthMhz = info.channelWidthMhz ?: matchingAp.channelWidthMhz,
                     securityType = if (info.securityType == "Terhubung") matchingAp.securityType else info.securityType
                 )
@@ -223,6 +275,16 @@ class WifiRepository(private val context: Context) {
         )
     }
 
+    private fun isRedactedWifiInfo(info: WifiInfo?): Boolean {
+        if (info == null) return true
+        val bssid = info.bssid
+        val ssid = info.ssid
+        return bssid.isNullOrBlank() ||
+            bssid == "02:00:00:00:00:00" ||
+            ssid.isNullOrBlank() ||
+            ssid == "<unknown ssid>"
+    }
+
     @Suppress("DEPRECATION")
     @SuppressLint("MissingPermission")
     private fun readConnectedWifiInfo(hasPermission: Boolean): ConnectedWifiInfo? {
@@ -233,13 +295,20 @@ class WifiRepository(private val context: Context) {
         val capabilities = activeNetwork?.let { cm.getNetworkCapabilities(it) }
         val isWifiTransport = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
 
-        val wifiInfo: WifiInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && capabilities != null) {
-            (capabilities.transportInfo as? WifiInfo) ?: wm.connectionInfo
+        val capWifiInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            capabilities?.transportInfo as? WifiInfo
         } else {
-            wm.connectionInfo
+            null
         }
+        val legacyWifiInfo = wm.connectionInfo
+        val callbackInfo = latestCallbackWifiInfo
 
-        if (wifiInfo == null || wifiInfo.networkId == -1 && !isWifiTransport) {
+        val wifiInfo: WifiInfo? = listOf(callbackInfo, capWifiInfo, legacyWifiInfo)
+            .firstOrNull { !isRedactedWifiInfo(it) }
+            ?: capWifiInfo
+            ?: legacyWifiInfo
+
+        if (wifiInfo == null || (wifiInfo.networkId == -1 && !isWifiTransport)) {
             return null
         }
 
@@ -289,10 +358,12 @@ class WifiRepository(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    private fun readScanResultsSafe(connectedBssid: String?): List<ScannedWifiAp> {
+    private fun readScanResultsSafe(connected: ConnectedWifiInfo?): List<ScannedWifiAp> {
         val wm = wifiManager ?: return emptyList()
         val results: List<ScanResult> = runCatching { wm.scanResults }.getOrDefault(emptyList())
-        return results
+        val connectedBssid = connected?.bssid
+
+        val mapped = results
             .filter { it.frequency > 0 && it.level in -120..-1 }
             .map { sr ->
                 val ssid = extractScanSsid(sr)
@@ -312,6 +383,29 @@ class WifiRepository(private val context: Context) {
                 )
             }
             .sortedByDescending { it.rssiDbm }
+
+        // Fallback if BSSID was redacted: match single closest-RSSI AP with same SSID, band & channel
+        if (connected != null && connectedBssid == null &&
+            !connected.ssid.startsWith("Wi-Fi Terhubung") &&
+            mapped.none { it.isConnected }
+        ) {
+            val fallbackIndex = mapped.indices
+                .filter { idx ->
+                    val ap = mapped[idx]
+                    ap.ssid.equals(connected.ssid, ignoreCase = true) &&
+                        ap.band == connected.band &&
+                        ap.channel == connected.channel
+                }
+                .minByOrNull { idx -> kotlin.math.abs(mapped[idx].rssiDbm - connected.rssiDbm) }
+
+            if (fallbackIndex != null) {
+                return mapped.mapIndexed { idx, ap ->
+                    if (idx == fallbackIndex) ap.copy(isConnected = true) else ap
+                }
+            }
+        }
+
+        return mapped
     }
 
     @Suppress("DEPRECATION")
