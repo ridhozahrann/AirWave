@@ -1,0 +1,120 @@
+package com.airwave.wifianalyzer.domain
+
+import com.airwave.wifianalyzer.domain.model.LatencyProbeResult
+import com.airwave.wifianalyzer.domain.model.SignalQuality
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+object LatencyStatsCalculator {
+
+    fun computeSummary(
+        gatewaySamplesMs: List<Double?>,
+        internetSamplesMs: List<Double?>,
+        dnsTarget: String,
+        timestampMillis: Long
+    ): LatencyProbeResult {
+        val gwSuccess = gatewaySamplesMs.filterNotNull()
+        val gwAvg = gwSuccess.takeIf { it.isNotEmpty() }?.average()
+        val gwLoss = lossPercent(gatewaySamplesMs.size, gwSuccess.size)
+
+        val inetSuccess = internetSamplesMs.filterNotNull()
+        val inetAvg = inetSuccess.takeIf { it.isNotEmpty() }?.average()
+        val inetJitter = calculateJitter(inetSuccess)
+        val inetLoss = lossPercent(internetSamplesMs.size, inetSuccess.size)
+
+        val gwUnavailable = gatewaySamplesMs.isEmpty()
+
+        val (status, summary, advice) = diagnose(
+            gwUnavailable = gwUnavailable,
+            gwAvg = gwAvg,
+            gwLoss = gwLoss,
+            inetAvg = inetAvg,
+            inetJitter = inetJitter,
+            inetLoss = inetLoss
+        )
+
+        return LatencyProbeResult(
+            gatewayPingMs = gwAvg,
+            gatewayLossPercent = gwLoss,
+            internetPingMs = inetAvg,
+            internetJitterMs = inetJitter,
+            internetLossPercent = inetLoss,
+            dnsTarget = dnsTarget,
+            status = status,
+            summary = summary,
+            detailAdvice = advice,
+            timestampMillis = timestampMillis
+        )
+    }
+
+    internal fun calculateJitter(samples: List<Double>): Double? {
+        if (samples.size < 2) return if (samples.size == 1) 0.0 else null
+        var sumDiff = 0.0
+        for (i in 1 until samples.size) {
+            sumDiff += abs(samples[i] - samples[i - 1])
+        }
+        return sumDiff / (samples.size - 1)
+    }
+
+    private fun lossPercent(total: Int, success: Int): Int {
+        if (total <= 0) return 0
+        return (((total - success).toDouble() / total.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+    }
+
+    private fun diagnose(
+        gwUnavailable: Boolean,
+        gwAvg: Double?,
+        gwLoss: Int,
+        inetAvg: Double?,
+        inetJitter: Double?,
+        inetLoss: Int
+    ): Triple<SignalQuality, String, String> {
+        // 1. Local Wi-Fi to router issue
+        if (!gwUnavailable && (gwAvg == null || gwLoss >= 40)) {
+            return Triple(
+                SignalQuality.WEAK,
+                "Koneksi dari HP ke router bermasalah (paket hilang ke router).",
+                "Masalah ada di jaringan Wi-Fi lokal Anda, bukan di internet luar. Coba dekati router atau kurangi halangan tembok."
+            )
+        }
+        if (!gwUnavailable && gwAvg != null && (gwAvg > 30.0 || gwLoss > 0)) {
+            return Triple(
+                SignalQuality.MODERATE,
+                "Jalur Wi-Fi ke router agak tersendat (ping lokal tinggi/tidak rata).",
+                "Sinyal Wi-Fi kemungkinan terkena interferensi Wi-Fi tetangga atau jarak terlalu jauh. Cek tab Channel untuk pindah ke channel yang lebih sepi."
+            )
+        }
+
+        // 2. Router okay, check internet / ISP
+        if (inetAvg == null || inetLoss >= 40) {
+            return Triple(
+                SignalQuality.WEAK,
+                "Wi-Fi ke router aman, tapi koneksi internet putus atau tidak merespons.",
+                "Jalur Wi-Fi di ruangan Anda sehat, namun sambungan dari router ke penyedia internet (ISP) sedang bermasalah."
+            )
+        }
+
+        if (inetLoss > 0 || inetAvg > 90.0 || (inetJitter ?: 0.0) > 25.0) {
+            return Triple(
+                SignalQuality.MODERATE,
+                "Wi-Fi ke router lancar, tapi internet sedang melambat atau kurang stabil.",
+                "Sinyal Wi-Fi Anda sebenarnya bagus. Keterlambatan berasal dari jalur internet/ISP atau ada perangkat lain yang sedang mengunduh besar."
+            )
+        }
+
+        if (inetAvg > 55.0 || (inetJitter ?: 0.0) > 12.0) {
+            return Triple(
+                SignalQuality.MODERATE,
+                "Wi-Fi ke router lancar, respon internet cukup stabil.",
+                "Masih nyaman untuk browsing dan streaming. Untuk game kompetitif, pastikan tidak ada perangkat lain yang sedang mengunduh penuh."
+            )
+        }
+
+        // 3. Healthy local & internet
+        return Triple(
+            SignalQuality.GOOD,
+            "Wi-Fi ke router lancar, koneksi internet stabil.",
+            "Ping rendah dan jitter kecil. Kondisi ini ideal untuk video call, streaming HD, dan bermain game online tanpa lag."
+        )
+    }
+}

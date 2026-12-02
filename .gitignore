@@ -1,0 +1,32 @@
+# Gradle & Build
+.gradle/
+build/
+app/build/
+*/build/
+captures/
+output/
+dist/
+
+# Local environment
+local.properties
+
+# IDE
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+*~
+
+# Signing & Secrets
+keystore/
+*.jks
+*.keystore
+*.p12
+*.pepk
+*.apk
+*.aab
+
+# OS
+.DS_Store
+Thumbs.db
