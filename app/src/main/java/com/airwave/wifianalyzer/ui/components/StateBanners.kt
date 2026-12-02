@@ -3,6 +3,7 @@ package com.airwave.wifianalyzer.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,7 +33,7 @@ fun LocationPermissionCard(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
@@ -41,8 +42,8 @@ fun LocationPermissionCard(
                 Icon(
                     imageVector = AirWaveIcons.LocationPin,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
@@ -56,12 +57,18 @@ fun LocationPermissionCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onRequestPermission) {
+                Button(
+                    onClick = onRequestPermission,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
                     Text("Berikan Izin Lokasi")
                 }
-                OutlinedButton(onClick = onOpenAppSettings) {
+                OutlinedButton(
+                    onClick = onOpenAppSettings,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
                     Text("Pengaturan")
                 }
             }
@@ -75,14 +82,12 @@ fun LocationServiceOffBanner(
     modifier: Modifier = Modifier
 ) {
     val semantic = LocalSemanticColors.current
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = semantic.moderateContainer.copy(alpha = 0.45f),
-        border = BorderStroke(1.dp, semantic.moderate.copy(alpha = 0.5f))
+    LeftAccentStrip(
+        accentColor = semantic.moderate,
+        modifier = modifier
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -94,13 +99,17 @@ fun LocationServiceOffBanner(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Aktifkan Lokasi agar Android bisa menampilkan daftar Wi-Fi sekitar.",
+                    text = "Aktifkan Lokasi agar Android dapat menampilkan daftar Wi-Fi sekitar.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            OutlinedButton(onClick = onOpenLocationSettings) {
+            Spacer(modifier = Modifier.width(10.dp))
+            OutlinedButton(
+                onClick = onOpenLocationSettings,
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            ) {
                 Text("Aktifkan")
             }
         }
@@ -114,7 +123,7 @@ fun WifiDisabledCard(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
@@ -129,8 +138,11 @@ fun WifiDisabledCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(modifier = Modifier.height(12.dp))
-            OutlinedButton(onClick = onOpenWifiSettings) {
+            Spacer(modifier = Modifier.height(14.dp))
+            OutlinedButton(
+                onClick = onOpenWifiSettings,
+                shape = RoundedCornerShape(8.dp)
+            ) {
                 Text("Buka Pengaturan Wi-Fi")
             }
         }

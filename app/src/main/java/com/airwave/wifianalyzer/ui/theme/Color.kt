@@ -4,40 +4,44 @@ import androidx.compose.ui.graphics.Color
 import com.airwave.wifianalyzer.domain.model.CongestionLevel
 import com.airwave.wifianalyzer.domain.model.SignalQuality
 
-// Neutral Clean Telemetry Surface Tokens
-val LightBackground = Color(0xFFF8FAFC)
+// Stone-Paper (Light) & Obsidian-Carbon (Dark) Precision Utility Palette
+val LightBackground = Color(0xFFF6F6F3)
 val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceVariant = Color(0xFFF1F5F9)
-val LightOutlineVariant = Color(0xFFE2E8F0)
-val LightOnSurface = Color(0xFF0F172A)
-val LightOnSurfaceVariant = Color(0xFF475569)
-val LightPrimary = Color(0xFF0284C7)
-val LightPrimaryContainer = Color(0xFFE0F2FE)
+val LightSurfaceVariant = Color(0xFFEEEEEC)
+val LightOutlineVariant = Color(0xFFE2E2DE)
+val LightOnSurface = Color(0xFF141413)
+val LightOnSurfaceVariant = Color(0xFF64645F)
+val LightPrimary = Color(0xFF141413)
+val LightOnPrimary = Color(0xFFFFFFFF)
+val LightPrimaryContainer = Color(0xFFEAEAE6)
+val LightOnPrimaryContainer = Color(0xFF141413)
 
-val DarkBackground = Color(0xFF0B1120)
-val DarkSurface = Color(0xFF111827)
-val DarkSurfaceVariant = Color(0xFF1E293B)
-val DarkOutlineVariant = Color(0xFF334155)
-val DarkOnSurface = Color(0xFFF1F5F9)
-val DarkOnSurfaceVariant = Color(0xFF94A3B8)
-val DarkPrimary = Color(0xFF38BDF8)
-val DarkPrimaryContainer = Color(0xFF0C4A6E)
+val DarkBackground = Color(0xFF0A0A0B)
+val DarkSurface = Color(0xFF131315)
+val DarkSurfaceVariant = Color(0xFF1E1E22)
+val DarkOutlineVariant = Color(0xFF28282D)
+val DarkOnSurface = Color(0xFFF5F5F4)
+val DarkOnSurfaceVariant = Color(0xFF9898A0)
+val DarkPrimary = Color(0xFFF5F5F4)
+val DarkOnPrimary = Color(0xFF0A0A0B)
+val DarkPrimaryContainer = Color(0xFF232328)
+val DarkOnPrimaryContainer = Color(0xFFF5F5F4)
 
-// Semantic Network Status Colors
+// Calibrated Semantic RF Status Colors (used strictly for live signal, congestion, latency)
 val SignalGoodLight = Color(0xFF15803D)
-val SignalGoodBgLight = Color(0xFFDCFCE7)
-val SignalGoodDark = Color(0xFF4ADE80)
-val SignalGoodBgDark = Color(0xFF14532D)
+val SignalGoodBgLight = Color(0xFFECFDF3)
+val SignalGoodDark = Color(0xFF34D399)
+val SignalGoodBgDark = Color(0xFF064E3B)
 
-val SignalModerateLight = Color(0xFFB45309)
-val SignalModerateBgLight = Color(0xFFFEF3C7)
+val SignalModerateLight = Color(0xFFC2410C)
+val SignalModerateBgLight = Color(0xFFFFF7ED)
 val SignalModerateDark = Color(0xFFFBBF24)
-val SignalModerateBgDark = Color(0xFF78350F)
+val SignalModerateBgDark = Color(0xFF451A03)
 
-val SignalWeakLight = Color(0xFFB91C1C)
-val SignalWeakBgLight = Color(0xFFFEE2E2)
+val SignalWeakLight = Color(0xFFDC2626)
+val SignalWeakBgLight = Color(0xFFFEF2F2)
 val SignalWeakDark = Color(0xFFF87171)
-val SignalWeakBgDark = Color(0xFF7F1D1D)
+val SignalWeakBgDark = Color(0xFF450A0A)
 
 data class SemanticColors(
     val good: Color,

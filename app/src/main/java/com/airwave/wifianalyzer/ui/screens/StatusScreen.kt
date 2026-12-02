@@ -1,33 +1,48 @@
 package com.airwave.wifianalyzer.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.airwave.wifianalyzer.data.LatencyTestProgress
 import com.airwave.wifianalyzer.domain.ChannelUtils
 import com.airwave.wifianalyzer.domain.PlainLanguageAdvisor
@@ -36,11 +51,15 @@ import com.airwave.wifianalyzer.domain.model.LatencyProbeResult
 import com.airwave.wifianalyzer.domain.model.PlainExplanation
 import com.airwave.wifianalyzer.domain.model.SignalQuality
 import com.airwave.wifianalyzer.ui.AirWaveUiState
+import com.airwave.wifianalyzer.ui.components.AirWaveIcons
+import com.airwave.wifianalyzer.ui.components.LeftAccentStrip
 import com.airwave.wifianalyzer.ui.components.LocationPermissionCard
 import com.airwave.wifianalyzer.ui.components.LocationServiceOffBanner
 import com.airwave.wifianalyzer.ui.components.MetricWithPlainInfo
+import com.airwave.wifianalyzer.ui.components.SectionEyebrow
 import com.airwave.wifianalyzer.ui.components.WifiDisabledCard
 import com.airwave.wifianalyzer.ui.theme.LocalSemanticColors
+import com.airwave.wifianalyzer.ui.theme.monoTabular
 import com.airwave.wifianalyzer.ui.theme.tabular
 
 @Composable
@@ -58,7 +77,7 @@ fun StatusScreen(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         if (!state.hasLocationPermission) {
             item {
@@ -80,142 +99,42 @@ fun StatusScreen(
             }
         } else {
             item {
-                ConnectionHeaderCard(connected = connected)
-            }
-            item {
-                SignalHeroCard(
+                SignalHeroStage(
                     connected = connected,
                     onExplain = onExplain
                 )
             }
+
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    MetricWithPlainInfo(
-                        label = "Link Speed & Frekuensi",
-                        technicalValue = "${connected.linkSpeedMbps} Mbps · ${connected.frequencyMhz} MHz",
-                        plainSummary = if (connected.linkSpeedMbps >= 100) {
-                            "Jalur udara ke router lega."
-                        } else {
-                            "Jalur udara agak terbatas."
-                        },
-                        explanation = PlainLanguageAdvisor.explainLinkSpeed(connected),
-                        onExplain = onExplain,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-            if (connected.channelWidthMhz != null) {
-                item {
-                    val isWide24 = connected.band.label == "2.4 GHz" && connected.channelWidthMhz >= 40
-                    MetricWithPlainInfo(
-                        label = "Lebar Jalur (Channel Width)",
-                        technicalValue = "${connected.channelWidthMhz} MHz (${connected.band.label})",
-                        plainSummary = if (isWide24) {
-                            "Terlalu lebar untuk 2.4 GHz—rawan tabrakan dengan Wi-Fi tetangga."
-                        } else {
-                            "Ukuran jalur data aktif di router Anda."
-                        },
-                        quality = if (isWide24) SignalQuality.MODERATE else SignalQuality.GOOD,
-                        explanation = PlainLanguageAdvisor.explainChannelWidth(
-                            widthMhz = connected.channelWidthMhz,
-                            band = connected.band
-                        ),
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionEyebrow(text = "Telemetri Jaringan")
+                    NetworkTelemetryGrid(
+                        connected = connected,
                         onExplain = onExplain
                     )
                 }
             }
+
             item {
-                HealthTestPanel(
-                    isRunning = state.isTestingLatency,
-                    progress = state.latencyProgress,
-                    result = state.latencyResult,
-                    gatewayIp = connected.gatewayIp,
-                    onRunTest = onRunLatencyTest,
-                    onCancelTest = onCancelLatencyTest,
-                    onExplain = onExplain
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionEyebrow(text = "Kesehatan Koneksi")
+                    HealthTestPanel(
+                        isRunning = state.isTestingLatency,
+                        progress = state.latencyProgress,
+                        result = state.latencyResult,
+                        gatewayIp = connected.gatewayIp,
+                        onRunTest = onRunLatencyTest,
+                        onCancelTest = onCancelLatencyTest,
+                        onExplain = onExplain
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ConnectionHeaderCard(connected: ConnectedWifiInfo) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "TERHUBUNG KE",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = connected.ssid,
-                        style = MaterialTheme.typography.headlineSmall
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer
-                ) {
-                    Text(
-                        text = connected.band.label,
-                        style = MaterialTheme.typography.labelMedium.tabular().copy(
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                HeaderChip(label = "Channel", value = if (connected.channel > 0) "Ch ${connected.channel}" else "—")
-                HeaderChip(label = "Keamanan", value = connected.securityType)
-                HeaderChip(label = "Router IP", value = connected.gatewayIp ?: "—")
-            }
-        }
-    }
-}
-
-@Composable
-private fun HeaderChip(label: String, value: String) {
-    Column {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium.tabular().copy(fontWeight = FontWeight.Medium)
-        )
-    }
-}
-
-@Composable
-private fun SignalHeroCard(
+private fun SignalHeroStage(
     connected: ConnectedWifiInfo,
     onExplain: (PlainExplanation) -> Unit
 ) {
@@ -223,8 +142,8 @@ private fun SignalHeroCard(
     val quality = ChannelUtils.rssiToQuality(connected.rssiDbm)
     val percent = ChannelUtils.rssiToPercent(connected.rssiDbm)
     val accent = semantic.colorFor(quality)
-    val badgeBg = semantic.containerFor(quality)
     val qualityText = PlainLanguageAdvisor.signalQualityLabel(quality)
+    val channelTag = if (connected.channel > 0) "Ch ${connected.channel}" else "—"
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -232,79 +151,265 @@ private fun SignalHeroCard(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Top identity strip
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Canvas(modifier = Modifier.size(8.dp)) {
+                        drawCircle(color = accent)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Kekuatan Sinyal",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = connected.ssid,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "${connected.band.label} · $channelTag · ${connected.securityType}",
+                    style = MaterialTheme.typography.bodySmall.monoTabular(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
+            // Hero dBm readout + precision RF meter
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
+                ) {
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
-                            text = "${connected.rssiDbm} dBm",
-                            style = MaterialTheme.typography.displaySmall.tabular(),
+                            text = "${connected.rssiDbm}",
+                            style = MaterialTheme.typography.displayLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "dBm",
+                            style = MaterialTheme.typography.titleMedium.monoTabular(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    ) {
+                        Text(
+                            text = "Sinyal $qualityText",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = accent
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "($percent%)",
-                            style = MaterialTheme.typography.titleMedium.tabular(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 4.dp)
+                            text = "$percent% · ${connected.linkSpeedMbps} Mbps",
+                            style = MaterialTheme.typography.bodySmall.monoTabular(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = badgeBg
-                ) {
-                    Text(
-                        text = qualityText,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = accent,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
+                Spacer(modifier = Modifier.height(14.dp))
+
+                SignalMeterCanvas(
+                    percent = percent,
+                    accentColor = accent
+                )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-            // Clean segmented bar
+            // Direct plain-language summary row (tappable for modal sheet)
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onExplain(PlainLanguageAdvisor.explainSignal(connected.rssiDbm)) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                val activeSegments = ((percent + 19) / 20).coerceIn(1, 5)
-                for (i in 1..5) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(
-                                if (i <= activeSegments) accent
-                                else MaterialTheme.colorScheme.surfaceVariant
-                            )
-                    )
-                }
+                Text(
+                    text = PlainLanguageAdvisor.signalPlainSummary(connected.rssiDbm),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Icon(
+                    imageVector = AirWaveIcons.HelpCircle,
+                    contentDescription = "Penjelasan Kekuatan Sinyal",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignalMeterCanvas(
+    percent: Int,
+    accentColor: Color
+) {
+    val unlitColor = MaterialTheme.colorScheme.outlineVariant
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val textMeasurer = rememberTextMeasurer()
+    val scaleStyle = remember(labelColor) {
+        TextStyle(
+            color = labelColor,
+            fontSize = 9.sp,
+            fontFamily = FontFamily.Monospace,
+            fontFeatureSettings = "tnum"
+        )
+    }
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(38.dp)
+    ) {
+        val tickCount = 28
+        val tickAreaH = 20.dp.toPx()
+        val gap = 3.dp.toPx()
+        val tickW = ((size.width - gap * (tickCount - 1)) / tickCount).coerceAtLeast(2.dp.toPx())
+        val activeTicks = ((percent / 100f) * tickCount).toInt().coerceIn(1, tickCount)
+
+        // Major ticks align roughly with -90, -75, -65, -50, -35 dBm
+        val majorIndices = mapOf(
+            3 to "-90",
+            10 to "-75",
+            15 to "-65",
+            21 to "-50",
+            27 to "-35"
+        )
+
+        for (i in 0 until tickCount) {
+            val isMajor = i in majorIndices
+            val barH = if (isMajor) tickAreaH else tickAreaH * 0.65f
+            val x = i * (tickW + gap)
+            val y = tickAreaH - barH
+            val color = if (i < activeTicks) accentColor else unlitColor
+
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(x, y),
+                size = Size(tickW, barH),
+                cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+            )
+
+            majorIndices[i]?.let { label ->
+                val measured = textMeasurer.measure(label, scaleStyle)
+                val labelX = (x + tickW / 2f - measured.size.width / 2f)
+                    .coerceIn(0f, size.width - measured.size.width)
+                drawText(
+                    textLayoutResult = measured,
+                    topLeft = Offset(labelX, tickAreaH + 4.dp.toPx())
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetworkTelemetryGrid(
+    connected: ConnectedWifiInfo,
+    onExplain: (PlainExplanation) -> Unit
+) {
+    val isWide24 = connected.band.label == "2.4 GHz" && (connected.channelWidthMhz ?: 20) >= 40
+    val widthValue = connected.channelWidthMhz?.let { "$it MHz" } ?: "—"
+    val widthQuality = when {
+        connected.channelWidthMhz == null -> null
+        isWide24 -> SignalQuality.MODERATE
+        else -> SignalQuality.GOOD
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+            ) {
+                MetricWithPlainInfo(
+                    label = "Link Speed",
+                    technicalValue = "${connected.linkSpeedMbps} Mbps",
+                    plainSummary = if (connected.linkSpeedMbps >= 100) "Jalur udara ke router lega." else "Jalur udara terbatas.",
+                    explanation = PlainLanguageAdvisor.explainLinkSpeed(connected),
+                    onExplain = onExplain,
+                    modifier = Modifier.weight(1f)
+                )
+                VerticalDivider(
+                    modifier = Modifier.fillMaxHeight(),
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
+                MetricWithPlainInfo(
+                    label = "Frekuensi",
+                    technicalValue = "${connected.frequencyMhz} MHz",
+                    plainSummary = "Pita ${connected.band.label}, Ch ${connected.channel}.",
+                    explanation = PlainLanguageAdvisor.explainLinkSpeed(connected),
+                    onExplain = onExplain,
+                    modifier = Modifier.weight(1f)
+                )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-            MetricWithPlainInfo(
-                label = "Arti Kondisi Sinyal Ini",
-                technicalValue = "${connected.rssiDbm} dBm · ${connected.linkSpeedMbps} Mbps",
-                plainSummary = PlainLanguageAdvisor.signalPlainSummary(connected.rssiDbm),
-                quality = quality,
-                explanation = PlainLanguageAdvisor.explainSignal(connected.rssiDbm),
-                onExplain = onExplain
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+            ) {
+                MetricWithPlainInfo(
+                    label = "Lebar Jalur",
+                    technicalValue = widthValue,
+                    plainSummary = if (isWide24) "Rawan tabrakan di 2.4 GHz." else "Lebar spektrum aktif.",
+                    quality = widthQuality,
+                    explanation = PlainLanguageAdvisor.explainChannelWidth(
+                        widthMhz = connected.channelWidthMhz,
+                        band = connected.band
+                    ),
+                    onExplain = onExplain,
+                    modifier = Modifier.weight(1f)
+                )
+                VerticalDivider(
+                    modifier = Modifier.fillMaxHeight(),
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
+                MetricWithPlainInfo(
+                    label = "Router IP",
+                    technicalValue = connected.gatewayIp ?: "—",
+                    plainSummary = "Alamat admin router lokal.",
+                    explanation = PlainLanguageAdvisor.explainGatewayPing(null),
+                    onExplain = onExplain,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }
@@ -321,91 +426,99 @@ private fun HealthTestPanel(
 ) {
     val semantic = LocalSemanticColors.current
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Cek Kesehatan Koneksi",
-                        style = MaterialTheme.typography.titleMedium
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Control bar
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Uji Latensi Lokal & Internet",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Router ${gatewayIp ?: "otomatis"} vs DNS publik",
+                            style = MaterialTheme.typography.bodySmall.monoTabular(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    if (isRunning) {
+                        OutlinedButton(
+                            onClick = onCancelTest,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("Batalkan")
+                        }
+                    } else {
+                        Button(
+                            onClick = onRunTest,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(if (result == null) "Tes Koneksi" else "Tes Ulang")
+                        }
+                    }
+                }
+
+                if (isRunning && progress != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    val fraction = (progress.completedSteps.toFloat() / progress.totalSteps.coerceAtLeast(1).toFloat())
+                        .coerceIn(0f, 1f)
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp),
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Uji ping ke router (${gatewayIp ?: "otomatis"}) & DNS publik",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = progress.stepLabel,
+                        style = MaterialTheme.typography.bodySmall.monoTabular(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                if (isRunning) {
-                    OutlinedButton(onClick = onCancelTest) {
-                        Text("Batalkan")
-                    }
-                } else {
-                    Button(onClick = onRunTest) {
-                        Text(if (result == null) "Tes Koneksi" else "Tes Ulang")
-                    }
-                }
             }
+        }
 
-            if (isRunning && progress != null) {
-                Spacer(modifier = Modifier.height(12.dp))
-                val fraction = (progress.completedSteps.toFloat() / progress.totalSteps.coerceAtLeast(1).toFloat())
-                    .coerceIn(0f, 1f)
-                LinearProgressIndicator(
-                    progress = { fraction },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(6.dp))
+        if (result != null) {
+            val statusColor = semantic.colorFor(result.status)
+            LeftAccentStrip(accentColor = statusColor) {
                 Text(
-                    text = progress.stepLabel,
+                    text = result.summary,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = statusColor
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = result.detailAdvice,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
 
-            if (result != null) {
-                Spacer(modifier = Modifier.height(12.dp))
-                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // Conclusion banner
-                val statusColor = semantic.colorFor(result.status)
-                val statusBg = semantic.containerFor(result.status)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(statusBg.copy(alpha = 0.55f))
-                        .padding(12.dp)
-                ) {
-                    Column {
-                        Text(
-                            text = result.summary,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = statusColor
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = result.detailAdvice,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                    ) {
                         MetricWithPlainInfo(
                             label = "Ping Router",
                             technicalValue = result.gatewayPingMs?.let { "${"%.1f".format(it)} ms" } ?: "Gagal",
@@ -424,10 +537,15 @@ private fun HealthTestPanel(
                             onExplain = onExplain,
                             modifier = Modifier.weight(1f)
                         )
+                        VerticalDivider(
+                            modifier = Modifier.fillMaxHeight(),
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
                         MetricWithPlainInfo(
                             label = "Ping Internet",
                             technicalValue = result.internetPingMs?.let { "${"%.0f".format(it)} ms" } ?: "Gagal",
-                            plainSummary = "Target DNS ${result.dnsTarget}.",
+                            plainSummary = "DNS ${result.dnsTarget}.",
                             quality = when {
                                 result.internetPingMs == null -> SignalQuality.WEAK
                                 result.internetPingMs <= 50.0 -> SignalQuality.GOOD
@@ -440,7 +558,13 @@ private fun HealthTestPanel(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                    ) {
                         MetricWithPlainInfo(
                             label = "Jitter",
                             technicalValue = result.internetJitterMs?.let { "${"%.1f".format(it)} ms" } ?: "—",
@@ -459,11 +583,16 @@ private fun HealthTestPanel(
                             onExplain = onExplain,
                             modifier = Modifier.weight(1f)
                         )
+                        VerticalDivider(
+                            modifier = Modifier.fillMaxHeight(),
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
                         val maxLoss = maxOf(result.gatewayLossPercent, result.internetLossPercent)
                         MetricWithPlainInfo(
                             label = "Packet Loss",
                             technicalValue = "$maxLoss%",
-                            plainSummary = if (maxLoss == 0) "Tidak ada data hilang." else "Ada paket gagal sampai.",
+                            plainSummary = if (maxLoss == 0) "Utuh tanpa hilang." else "Ada paket hilang.",
                             quality = when {
                                 maxLoss == 0 -> SignalQuality.GOOD
                                 maxLoss < 15 -> SignalQuality.MODERATE

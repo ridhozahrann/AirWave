@@ -10,9 +10,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 
 private val LightColorScheme = lightColorScheme(
     primary = LightPrimary,
-    onPrimary = LightSurface,
+    onPrimary = LightOnPrimary,
     primaryContainer = LightPrimaryContainer,
-    onPrimaryContainer = LightOnSurface,
+    onPrimaryContainer = LightOnPrimaryContainer,
     background = LightBackground,
     onBackground = LightOnSurface,
     surface = LightSurface,
@@ -24,9 +24,9 @@ private val LightColorScheme = lightColorScheme(
 
 private val DarkColorScheme = darkColorScheme(
     primary = DarkPrimary,
-    onPrimary = DarkBackground,
+    onPrimary = DarkOnPrimary,
     primaryContainer = DarkPrimaryContainer,
-    onPrimaryContainer = DarkOnSurface,
+    onPrimaryContainer = DarkOnPrimaryContainer,
     background = DarkBackground,
     onBackground = DarkOnSurface,
     surface = DarkSurface,
