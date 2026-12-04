@@ -185,6 +185,103 @@ object AirWaveIcons {
         }
     }
 
+    val Route: ImageVector by lazy {
+        vectorIcon("Route") {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(6f, 19f)
+                moveToRelative(-2f, 0f)
+                arcToRelative(2f, 2f, 0f, true, true, 4f, 0f)
+                arcToRelative(2f, 2f, 0f, true, true, -4f, 0f)
+                moveTo(18f, 5f)
+                moveToRelative(-2f, 0f)
+                arcToRelative(2f, 2f, 0f, true, true, 4f, 0f)
+                arcToRelative(2f, 2f, 0f, true, true, -4f, 0f)
+                moveTo(8f, 19f)
+                horizontalLineTo(15f)
+                arcToRelative(3f, 3f, 0f, false, false, 0f, -6f)
+                horizontalLineTo(9f)
+                arcToRelative(3f, 3f, 0f, false, true, 0f, -6f)
+                horizontalLineTo(16f)
+            }
+        }
+    }
+
+    val Trash: ImageVector by lazy {
+        vectorIcon("Trash") {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 7f)
+                horizontalLineTo(20f)
+                moveTo(9f, 7f)
+                verticalLineTo(4f)
+                horizontalLineTo(15f)
+                verticalLineTo(7f)
+                moveTo(6f, 7f)
+                lineTo(7f, 20f)
+                horizontalLineTo(17f)
+                lineTo(18f, 7f)
+                moveTo(10f, 11f)
+                verticalLineTo(16f)
+                moveTo(14f, 11f)
+                verticalLineTo(16f)
+            }
+        }
+    }
+
+    val Globe: ImageVector by lazy {
+        vectorIcon("Globe") {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 22f)
+                arcToRelative(10f, 10f, 0f, true, true, 0f, -20f)
+                arcToRelative(10f, 10f, 0f, true, true, 0f, 20f)
+                close()
+                moveTo(2f, 12f)
+                horizontalLineTo(22f)
+                moveTo(12f, 2f)
+                curveToRelative(3f, 3f, 4.5f, 6.3f, 4.5f, 10f)
+                curveToRelative(0f, 3.7f, -1.5f, 7f, -4.5f, 10f)
+                curveToRelative(-3f, -3f, -4.5f, -6.3f, -4.5f, -10f)
+                curveToRelative(0f, -3.7f, 1.5f, -7f, 4.5f, -10f)
+                close()
+            }
+        }
+    }
+
+    val Share: ImageVector by lazy {
+        vectorIcon("Share") {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 16f)
+                verticalLineTo(3f)
+                moveTo(8f, 7f)
+                lineTo(12f, 3f)
+                lineTo(16f, 7f)
+                moveTo(5f, 13f)
+                verticalLineTo(20f)
+                horizontalLineTo(19f)
+                verticalLineTo(13f)
+            }
+        }
+    }
+
     val ChevronUp: ImageVector by lazy {
         vectorIcon("ChevronUp") {
             path(

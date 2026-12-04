@@ -5,8 +5,10 @@ import com.airwave.wifianalyzer.domain.model.CongestionLevel
 import com.airwave.wifianalyzer.domain.model.ConnectedWifiInfo
 import com.airwave.wifianalyzer.domain.model.LatencyProbeResult
 import com.airwave.wifianalyzer.domain.model.PlainExplanation
+import com.airwave.wifianalyzer.domain.model.RoamingSuggestion
 import com.airwave.wifianalyzer.domain.model.SignalQuality
 import com.airwave.wifianalyzer.domain.model.WifiBand
+import java.util.Locale
 
 object PlainLanguageAdvisor {
 
@@ -58,7 +60,7 @@ object PlainLanguageAdvisor {
             "Kapasitas jalur Wi-Fi ke router cukup terbatas (${info.linkSpeedMbps} Mbps), biasanya karena sinyal agak jauh atau banyak gangguan."
         }
         return PlainExplanation(
-            title = "Link Speed & Frekuensi",
+            title = "Link Speed",
             shortSummary = shortSummary,
             analogy = "Link speed itu seperti lebar jalan tol antara HP Anda dan router. Bukan kecepatan paket internet dari provider, melainkan batas maksimum data yang bisa lewat di udara.",
             actionTips = listOf(
@@ -68,25 +70,71 @@ object PlainLanguageAdvisor {
         )
     }
 
-    fun explainChannelWidth(widthMhz: Int?, band: WifiBand): PlainExplanation {
-        val w = widthMhz ?: 20
-        val shortSummary = if (band == WifiBand.BAND_24_GHZ && w >= 40) {
-            "Lebar jalur $w MHz di 2.4 GHz terlalu lebar—memakan hampir separuh pita dan mudah bertabrakan dengan Wi-Fi tetangga."
+    fun explainFrequency(info: ConnectedWifiInfo): PlainExplanation {
+        val bandNote = when (info.band) {
+            WifiBand.BAND_24_GHZ -> "Pita 2.4 GHz lebih jauh tembus tembok, tetapi lebih ramai dan lebih lambat."
+            WifiBand.BAND_5_GHZ -> "Pita 5 GHz lebih cepat dan lebih sepi, tetapi jangkauannya lebih pendek."
+            WifiBand.BAND_6_GHZ -> "Pita 6 GHz adalah pita terbaru (Wi-Fi 6E/7), sangat lega dan cepat, tetapi paling pendek jangkauannya."
+            WifiBand.UNKNOWN -> "Pita frekuensi belum bisa dikenali dari perangkat ini."
+        }
+        val channelText = if (info.channel > 0) "Channel ${info.channel}" else "Channel tidak diketahui"
+        return PlainExplanation(
+            title = "Frekuensi (${info.frequencyMhz} MHz)",
+            shortSummary = "${info.frequencyMhz} MHz berarti Anda berada di pita ${info.band.label}, $channelText. $bandNote",
+            analogy = "Frekuensi itu seperti jenis jalan: 2.4 GHz jalan kampung yang panjang dan banyak persimpangan, 5 GHz jalan tol dalam kota, dan 6 GHz jalan tol baru yang masih sangat kosong.",
+            actionTips = listOf(
+                "Dekat router: pilih 5 GHz atau 6 GHz untuk kecepatan dan ping terbaik.",
+                "Jauh atau banyak tembok: 2.4 GHz biasanya lebih stabil meskipun lebih lambat.",
+                "Jika router memakai satu nama Wi-Fi untuk semua pita (Smart Connect), coba pisahkan nama 2.4 GHz dan 5/6 GHz di setelan router."
+            )
+        )
+    }
+
+    fun explainGatewayAddress(info: ConnectedWifiInfo?): PlainExplanation {
+        val gateway = info?.gatewayIp
+        val summary = if (gateway.isNullOrBlank()) {
+            "Alamat router (gateway) belum terdeteksi. Biasanya muncul setelah HP benar-benar mendapat IP dari Wi-Fi."
         } else {
-            "Lebar jalur $w MHz di pita ${band.label} menentukan seberapa lebar 'lajur jalan' yang dipakai router Anda."
+            "Alamat $gateway adalah pintu masuk ke router Wi-Fi Anda. Dari alamat ini Anda bisa membuka halaman admin untuk mengganti channel atau password."
         }
         return PlainExplanation(
-            title = "Lebar Jalur ($w MHz)",
+            title = "Alamat Router (Gateway)",
+            shortSummary = summary,
+            analogy = "Gateway itu seperti alamat rumah kantor pos kecamatan. Semua paket dari HP Anda mampir ke sana dulu sebelum diteruskan ke internet.",
+            actionTips = listOf(
+                "Buka browser, ketik http://${gateway ?: "192.168.1.1"}, lalu login memakai akun admin router.",
+                "Username/password admin sering tertulis di stiker bawah atau belakang router.",
+                "Jika alamat ini tidak bisa dibuka, cek kembali bahwa HP masih terhubung ke Wi-Fi router tersebut."
+            )
+        )
+    }
+
+    fun explainChannelWidth(widthMhz: Int?, band: WifiBand): PlainExplanation {
+        val w = widthMhz ?: 20
+        val shortSummary = when {
+            band == WifiBand.BAND_24_GHZ && w >= 40 ->
+                "Lebar jalur $w MHz di 2.4 GHz terlalu lebar—memakan hampir separuh pita dan mudah bertabrakan dengan Wi-Fi tetangga."
+            band == WifiBand.BAND_6_GHZ && w >= 160 ->
+                "Lebar jalur $w MHz di 6 GHz wajar untuk Wi-Fi 6E/7. Pita 6 GHz cukup lega untuk menampung lajur lebar."
+            else ->
+                "Lebar jalur $w MHz di pita ${band.label} menentukan seberapa lebar 'lajur jalan' yang dipakai router Anda."
+        }
+        return PlainExplanation(
+            title = "Lebar Jalur (${ChannelUtils.channelWidthLabel(w)})",
             shortSummary = shortSummary,
-            analogy = "20 MHz itu 1 lajur jalan, 40 MHz itu 2 lajur, dan 80 MHz itu 4 lajur. Lajur lebar memang muat lebih banyak data, tapi di tempat ramai (khususnya 2.4 GHz) justru bikin sering senggolan.",
-            actionTips = if (band == WifiBand.BAND_24_GHZ) {
-                listOf(
+            analogy = "20 MHz itu 1 lajur jalan, 40 MHz itu 2 lajur, 80 MHz itu 4 lajur, dan 160/320 MHz itu jalan bebas hambatan. Lajur lebar memang muat lebih banyak data, tapi di tempat ramai (khususnya 2.4 GHz) justru bikin sering senggolan.",
+            actionTips = when (band) {
+                WifiBand.BAND_24_GHZ -> listOf(
                     "Di 2.4 GHz, sangat disarankan memakai 20 MHz agar tidak bertabrakan dengan tetangga.",
                     "Gunakan channel 1, 6, atau 11 agar tidak saling tumpang tindih."
                 )
-            } else {
-                listOf(
-                    "Di 5 GHz, ruang channel jauh lebih luas sehingga 40 MHz atau 80 MHz umumnya aman dipakai."
+                WifiBand.BAND_6_GHZ -> listOf(
+                    "Di 6 GHz, 80 MHz atau 160 MHz umumnya aman karena pita sangat lega.",
+                    "320 MHz hanya disarankan jika router dan HP sama-sama mendukung Wi-Fi 7 dan tidak ada jaringan 6 GHz lain di sekitar."
+                )
+                else -> listOf(
+                    "Di 5 GHz, ruang channel jauh lebih luas sehingga 40 MHz atau 80 MHz umumnya aman dipakai.",
+                    "Jika banyak tetangga memakai 80 MHz, turun ke 40 MHz bisa membuat koneksi lebih stabil."
                 )
             }
         )
@@ -118,10 +166,13 @@ object PlainLanguageAdvisor {
         val ping = result?.gatewayPingMs
         val summary = when {
             result == null -> "Tekan 'Tes Koneksi Sekarang' untuk mengukur waktu respon dari HP Anda ke router."
-            ping == null -> "Router tidak merespons uji ping. Pastikan HP terhubung dengan benar ke Wi-Fi."
-            ping <= 10.0 -> "Respon router sangat cepat (${"%.1f".format(ping)} ms). Jalur Wi-Fi di ruangan Anda mulus."
-            ping <= 25.0 -> "Respon router cukup baik (${"%.1f".format(ping)} ms), masih wajar untuk penggunaan normal."
-            else -> "Respon router lambat (${"%.1f".format(ping)} ms). Ada gangguan di sinyal Wi-Fi atau channel sedang padat."
+            ping == null && result?.internetPingMs != null ->
+                "Router tidak menjawab ping, tetapi internet tetap lancar. Banyak router memblokir ping/port tertentu—ini belum tentu tanda Wi-Fi lemah."
+            ping == null ->
+                "Router dan internet sama-sama tidak merespons. Pastikan HP masih terhubung ke Wi-Fi router ini."
+            ping <= 10.0 -> "Respon router sangat cepat (${"%.1f".format(Locale.ROOT, ping)} ms). Jalur Wi-Fi di ruangan Anda mulus."
+            ping <= 25.0 -> "Respon router cukup baik (${"%.1f".format(Locale.ROOT, ping)} ms), masih wajar untuk penggunaan normal."
+            else -> "Respon router lambat (${"%.1f".format(Locale.ROOT, ping)} ms). Ada gangguan di sinyal Wi-Fi atau channel sedang padat."
         }
         return PlainExplanation(
             title = "Ping Router (Gateway)",
@@ -139,9 +190,9 @@ object PlainLanguageAdvisor {
         val summary = when {
             result == null -> "Menguji koneksi ke server DNS publik (${"1.1.1.1 / 9.9.9.9"}) untuk mengetahui kesehatan internet luar."
             ping == null -> "Server internet tidak dapat dijangkau. Cek status modem atau kuota/langganan ISP Anda."
-            ping <= 40.0 -> "Respon internet cepat (${"%.0f".format(ping)} ms). Nyaman untuk game online dan meeting video."
-            ping <= 80.0 -> "Respon internet sedang (${"%.0f".format(ping)} ms). Masih aman untuk streaming dan browsing."
-            else -> "Respon internet lambat (${"%.0f".format(ping)} ms). Halaman web atau game akan terasa ada jeda."
+            ping <= 40.0 -> "Respon internet cepat (${"%.0f".format(Locale.ROOT, ping)} ms). Nyaman untuk game online dan meeting video."
+            ping <= 80.0 -> "Respon internet sedang (${"%.0f".format(Locale.ROOT, ping)} ms). Masih aman untuk streaming dan browsing."
+            else -> "Respon internet lambat (${"%.0f".format(Locale.ROOT, ping)} ms). Halaman web atau game akan terasa ada jeda."
         }
         return PlainExplanation(
             title = "Ping Internet",
@@ -157,10 +208,11 @@ object PlainLanguageAdvisor {
     fun explainJitter(result: LatencyProbeResult?): PlainExplanation {
         val jitter = result?.internetJitterMs
         val summary = when {
-            result == null || jitter == null -> "Jitter menunjukkan seberapa konsisten jeda antar paket internet."
-            jitter <= 8.0 -> "Jitter sangat rendah (${"%.1f".format(jitter)} ms). Koneksi rata dan stabil tanpa lonjakan lag."
-            jitter <= 20.0 -> "Jitter sedang (${"%.1f".format(jitter)} ms). Browsing aman, namun suara video call sesekali bisa sedikit patah."
-            else -> "Jitter tinggi (${"%.1f".format(jitter)} ms). Koneksi naik-turun sehingga video call dan game mudah patah-patah."
+            result == null -> "Jitter menunjukkan seberapa konsisten jeda antar paket internet. Jalankan tes koneksi untuk mengukurnya."
+            jitter == null -> "Jitter belum bisa dihitung karena sampel internet tidak cukup. Coba jalankan tes ulang saat koneksi internet menyala."
+            jitter <= 8.0 -> "Jitter sangat rendah (${"%.1f".format(Locale.ROOT, jitter)} ms). Koneksi rata dan stabil tanpa lonjakan lag."
+            jitter <= 20.0 -> "Jitter sedang (${"%.1f".format(Locale.ROOT, jitter)} ms). Browsing aman, namun suara video call sesekali bisa sedikit patah."
+            else -> "Jitter tinggi (${"%.1f".format(Locale.ROOT, jitter)} ms). Koneksi naik-turun sehingga video call dan game mudah patah-patah."
         }
         return PlainExplanation(
             title = "Jitter (Kestabilan Jeda)",
@@ -191,4 +243,15 @@ object PlainLanguageAdvisor {
             )
         )
     }
+
+    fun explainRoaming(suggestion: RoamingSuggestion): PlainExplanation = PlainExplanation(
+        title = "Saran Pindah Titik Akses (Roaming)",
+        shortSummary = "HP Anda masih menempel di titik akses yang lemah (${suggestion.currentRssiDbm} dBm), padahal ada titik lain dengan SSID sama yang ${suggestion.gainDb} dB lebih kuat (${suggestion.betterRssiDbm} dBm).",
+        analogy = "Seperti tetap berdiri di ujung lorong yang gelap padahal ada lampu yang jauh lebih terang di lorong sebelah. Sinyal lama belum tentu yang terbaik.",
+        actionTips = listOf(
+            "Matikan lalu nyalakan Wi-Fi di HP untuk memaksa perangkat memilih titik akses terdekat.",
+            "Jika memakai mesh, pindahkan node satelit agar tidak terlalu jauh dari area yang sering dipakai.",
+            "Untuk router dengan beberapa titik akses, aktifkan fitur roaming/802.11k-v di setelan router bila tersedia."
+        )
+    )
 }

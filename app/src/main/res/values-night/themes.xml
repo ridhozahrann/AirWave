@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.AirWave" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/airwave_splash_background_dark</item>
+        <item name="android:colorBackground">@color/airwave_splash_background_dark</item>
+    </style>
+</resources>

@@ -13,6 +13,12 @@ enum class SignalQuality {
     WEAK
 }
 
+enum class LocationPermissionLevel {
+    NONE,
+    COARSE_ONLY,
+    FINE
+}
+
 enum class CongestionLevel {
     QUIET,
     MODERATE,
@@ -61,6 +67,46 @@ data class ConfigWarning(
     val severity: SignalQuality
 )
 
+data class RoamingSuggestion(
+    val ssid: String,
+    val currentRssiDbm: Int,
+    val betterRssiDbm: Int,
+    val betterBssid: String,
+    val betterBand: WifiBand,
+    val gainDb: Int
+)
+
+data class SignalSample(
+    val timestampMillis: Long,
+    val rssiDbm: Int
+)
+
+data class WalkTestPoint(
+    val id: String,
+    val label: String,
+    val ssid: String,
+    val rssiDbm: Int,
+    val channel: Int,
+    val band: WifiBand,
+    val gatewayPingMs: Double?,
+    val timestampMillis: Long
+)
+
+data class AppUpdateInfo(
+    val versionName: String,
+    val versionCode: Int,
+    val releaseUrl: String,
+    val apkUrl: String,
+    val notes: String,
+    val sha256: String? = null
+)
+
+sealed interface UpdateCheckResult {
+    data class Available(val info: AppUpdateInfo) : UpdateCheckResult
+    data object UpToDate : UpdateCheckResult
+    data class Error(val message: String) : UpdateCheckResult
+}
+
 data class ChannelAnalysisResult(
     val band: WifiBand,
     val scores: List<ChannelScore>,
@@ -68,7 +114,8 @@ data class ChannelAnalysisResult(
     val recommendationTitle: String,
     val recommendationReason: String,
     val warnings: List<ConfigWarning>,
-    val networksInBand: List<ScannedWifiAp>
+    val networksInBand: List<ScannedWifiAp>,
+    val roamingSuggestion: RoamingSuggestion? = null
 )
 
 data class LatencyProbeResult(

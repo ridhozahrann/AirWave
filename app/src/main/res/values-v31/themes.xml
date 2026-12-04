@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.AirWave" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowSplashScreenBackground">@color/airwave_splash_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="android:windowBackground">@color/airwave_splash_background</item>
+        <item name="android:colorBackground">@color/airwave_splash_background</item>
+    </style>
+</resources>

@@ -77,6 +77,58 @@ fun LocationPermissionCard(
 }
 
 @Composable
+fun PreciseLocationCard(
+    onRequestPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val semantic = LocalSemanticColors.current
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, semantic.moderate.copy(alpha = 0.45f))
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = AirWaveIcons.LocationPin,
+                    contentDescription = null,
+                    tint = semantic.moderate,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Izin Lokasi Masih 'Perkiraan'",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Android hanya mengizinkan daftar Wi-Fi di sekitar dibaca dengan izin lokasi presisi (Fine), bukan perkiraan (Coarse). Pilih 'Presisi' saat dialog izin muncul, atau ubah lewat Pengaturan aplikasi.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onRequestPermission,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("Minta Izin Presisi")
+                }
+                OutlinedButton(
+                    onClick = onOpenAppSettings,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("Buka Pengaturan")
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun LocationServiceOffBanner(
     onOpenLocationSettings: () -> Unit,
     modifier: Modifier = Modifier

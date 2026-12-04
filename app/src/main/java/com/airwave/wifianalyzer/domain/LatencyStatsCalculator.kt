@@ -23,9 +23,11 @@ object LatencyStatsCalculator {
         val inetLoss = lossPercent(internetSamplesMs.size, inetSuccess.size)
 
         val gwUnavailable = gatewaySamplesMs.isEmpty()
+        val gwAllFailed = gatewaySamplesMs.isNotEmpty() && gwSuccess.isEmpty()
 
         val (status, summary, advice) = diagnose(
             gwUnavailable = gwUnavailable,
+            gwAllFailed = gwAllFailed,
             gwAvg = gwAvg,
             gwLoss = gwLoss,
             inetAvg = inetAvg,
@@ -63,12 +65,30 @@ object LatencyStatsCalculator {
 
     private fun diagnose(
         gwUnavailable: Boolean,
+        gwAllFailed: Boolean,
         gwAvg: Double?,
         gwLoss: Int,
         inetAvg: Double?,
         inetJitter: Double?,
         inetLoss: Int
     ): Triple<SignalQuality, String, String> {
+        // Some routers (and guest networks / AP isolation) silently drop ICMP ping and
+        // common TCP probe ports. If internet still works, do not blame the local Wi-Fi.
+        if (gwAllFailed) {
+            if (inetAvg == null || inetLoss >= 60) {
+                return Triple(
+                    SignalQuality.WEAK,
+                    "Router tidak menjawab uji, dan koneksi internet juga terputus.",
+                    "Pastikan HP masih terhubung ke Wi-Fi router ini, lalu coba restart router. Jika internet benar-benar mati, hubungi penyedia internet."
+                )
+            }
+            return Triple(
+                SignalQuality.MODERATE,
+                "Router tidak menjawab uji ping, tetapi internet tetap lancar.",
+                "Banyak router memblokir ping/port tertentu sebagai pengamanan. Karena akses internet masih jalan, ini kemungkinan bukan masalah sinyal Wi-Fi."
+            )
+        }
+
         // 1. Local Wi-Fi to router issue
         if (!gwUnavailable && (gwAvg == null || gwLoss >= 40)) {
             return Triple(

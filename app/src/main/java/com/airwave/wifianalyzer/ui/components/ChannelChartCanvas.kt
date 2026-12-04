@@ -309,7 +309,7 @@ fun ChannelChartCanvas(
                 scores.forEachIndexed { idx, score ->
                     val cx = leftPad + slotW * idx + slotW / 2f
                     val barH = ((score.congestionScore.coerceAtLeast(5)) / 100f) * plotH
-                    val isCurrent = score.channel == connected?.channel && connected.band == WifiBand.BAND_5_GHZ
+                    val isCurrent = score.channel == connected?.channel && connected?.band == band
                     val barColor = when {
                         score.isRecommended -> goodColor
                         isCurrent -> primaryColor
@@ -344,7 +344,7 @@ fun ChannelChartCanvas(
                         topLeft = Offset(cx - measured.size.width / 2f, labelTop)
                     )
 
-                    if (score.isDfs) {
+                    if (score.isDfs && band == WifiBand.BAND_5_GHZ) {
                         val dfsMeasured = textMeasurer.measure("DFS", dfsMicroStyle)
                         drawText(
                             textLayoutResult = dfsMeasured,
@@ -370,7 +370,11 @@ fun ChannelChartCanvas(
             LegendDot(
                 color = if (band == WifiBand.BAND_24_GHZ) NeighborSpectrumPalette[0] else surfaceColor.copy(alpha = 0f),
                 ringColor = if (band == WifiBand.BAND_24_GHZ) null else labelColor,
-                label = if (band == WifiBand.BAND_24_GHZ) "Wi-Fi Tetangga" else "Kepadatan (%)"
+                label = if (band == WifiBand.BAND_24_GHZ) {
+                    "Wi-Fi Tetangga"
+                } else {
+                    "Kepadatan (%)"
+                }
             )
         }
     }

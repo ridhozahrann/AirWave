@@ -2,6 +2,7 @@ package com.airwave.wifianalyzer.domain
 
 import com.airwave.wifianalyzer.domain.model.SignalQuality
 import com.airwave.wifianalyzer.domain.model.WifiBand
+import java.util.Locale
 
 object ChannelUtils {
 
@@ -40,8 +41,26 @@ object ChannelUtils {
 
     fun isDfs5GhzChannel(channel: Int): Boolean = channel in 52..144
 
+    fun frequencyInBand(frequencyMhz: Int, band: WifiBand): Boolean =
+        frequencyToBand(frequencyMhz) == band
+
+    fun channelWidthLabel(widthMhz: Int): String = when {
+        widthMhz >= 320 -> "320 MHz"
+        widthMhz >= 160 -> "160 MHz"
+        widthMhz >= 80 -> "80 MHz"
+        widthMhz >= 40 -> "40 MHz"
+        else -> "20 MHz"
+    }
+
+    fun bandShortLabel(band: WifiBand): String = when (band) {
+        WifiBand.BAND_24_GHZ -> "2.4G"
+        WifiBand.BAND_5_GHZ -> "5G"
+        WifiBand.BAND_6_GHZ -> "6G"
+        WifiBand.UNKNOWN -> "WiFi"
+    }
+
     fun parseSecurityFromCapabilities(capabilities: String): String {
-        val upper = capabilities.uppercase()
+        val upper = capabilities.uppercase(Locale.ROOT)
         val hasSae = upper.contains("SAE") || upper.contains("WPA3")
         val hasPskOrEap = upper.contains("PSK") || upper.contains("WPA2") || upper.contains("EAP")
         return when {

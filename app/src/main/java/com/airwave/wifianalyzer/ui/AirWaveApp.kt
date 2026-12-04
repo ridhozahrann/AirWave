@@ -1,5 +1,6 @@
 package com.airwave.wifianalyzer.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -46,12 +47,14 @@ import com.airwave.wifianalyzer.ui.components.SectionEyebrow
 import com.airwave.wifianalyzer.ui.screens.ChannelScreen
 import com.airwave.wifianalyzer.ui.screens.GlossaryScreen
 import com.airwave.wifianalyzer.ui.screens.StatusScreen
+import com.airwave.wifianalyzer.ui.screens.WalkTestScreen
 import com.airwave.wifianalyzer.ui.theme.LocalSemanticColors
 import com.airwave.wifianalyzer.ui.theme.monoTabular
 
 private enum class AirWaveTab(val label: String) {
     STATUS("Status"),
     CHANNEL("Channel"),
+    WALK("Walk-Test"),
     GLOSSARY("Kamus")
 }
 
@@ -68,6 +71,10 @@ fun AirWaveApp(
     var currentTab by remember { mutableStateOf(AirWaveTab.STATUS) }
     var activeExplanation by remember { mutableStateOf<PlainExplanation?>(null) }
     val semantic = LocalSemanticColors.current
+
+    BackHandler(enabled = currentTab != AirWaveTab.STATUS) {
+        currentTab = AirWaveTab.STATUS
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -97,12 +104,7 @@ fun AirWaveApp(
                         if (state.isWifiEnabled && connected != null) {
                             val quality = ChannelUtils.rssiToQuality(connected.rssiDbm)
                             val dotColor = semantic.colorFor(quality)
-                            val bandShort = when (connected.band) {
-                                WifiBand.BAND_24_GHZ -> "2.4G"
-                                WifiBand.BAND_5_GHZ -> "5G"
-                                WifiBand.BAND_6_GHZ -> "6G"
-                                WifiBand.UNKNOWN -> "WiFi"
-                            }
+                            val bandShort = ChannelUtils.bandShortLabel(connected.band)
                             Surface(
                                 modifier = Modifier.padding(end = 12.dp),
                                 shape = RoundedCornerShape(6.dp),
@@ -168,6 +170,13 @@ fun AirWaveApp(
                         colors = navItemColors
                     )
                     NavigationBarItem(
+                        selected = currentTab == AirWaveTab.WALK,
+                        onClick = { currentTab = AirWaveTab.WALK },
+                        icon = { Icon(AirWaveIcons.Route, contentDescription = "Walk-Test", modifier = Modifier.size(20.dp)) },
+                        label = { Text("Walk-Test") },
+                        colors = navItemColors
+                    )
+                    NavigationBarItem(
                         selected = currentTab == AirWaveTab.GLOSSARY,
                         onClick = { currentTab = AirWaveTab.GLOSSARY },
                         icon = { Icon(AirWaveIcons.BookGlossary, contentDescription = "Kamus", modifier = Modifier.size(20.dp)) },
@@ -189,20 +198,36 @@ fun AirWaveApp(
                 onOpenAppSettings = onOpenAppSettings,
                 onOpenLocationSettings = onOpenLocationSettings,
                 onOpenWifiSettings = onOpenWifiSettings,
+                onOpenRouterAdmin = { viewModel.openRouterAdmin(state.connected?.gatewayIp) },
+                onExportCsv = viewModel::exportCsv,
+                onOpenWalkTest = { currentTab = AirWaveTab.WALK },
+                onCheckForUpdates = viewModel::checkForUpdates,
+                onDownloadUpdate = viewModel::downloadUpdate,
+                onOpenReleasePage = viewModel::openReleasePage,
+                onDismissActionMessage = viewModel::dismissActionMessage,
                 modifier = contentModifier
             )
             AirWaveTab.CHANNEL -> ChannelScreen(
                 state = state,
                 onSelectBand = viewModel::selectBand,
                 onRefreshScan = viewModel::requestWifiScan,
+                onExportCsv = viewModel::exportCsv,
                 onExplain = { activeExplanation = it },
                 onRequestPermission = onRequestPermission,
                 onOpenAppSettings = onOpenAppSettings,
                 onOpenLocationSettings = onOpenLocationSettings,
                 modifier = contentModifier
             )
+            AirWaveTab.WALK -> WalkTestScreen(
+                state = state,
+                onAddPoint = viewModel::recordWalkTestPoint,
+                onRemovePoint = viewModel::removeWalkTestPoint,
+                onClear = viewModel::clearWalkTest,
+                modifier = contentModifier
+            )
             AirWaveTab.GLOSSARY -> GlossaryScreen(
                 gatewayIp = state.connected?.gatewayIp,
+                onOpenRouterAdmin = { viewModel.openRouterAdmin(state.connected?.gatewayIp) },
                 modifier = contentModifier
             )
         }

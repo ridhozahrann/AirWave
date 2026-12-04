@@ -32,6 +32,15 @@ class ChannelUtilsTest {
     }
 
     @Test
+    fun `6 GHz channels and 320 MHz width are mapped`() {
+        assertEquals(1, ChannelUtils.frequencyToChannel(5955))
+        assertEquals(37, ChannelUtils.frequencyToChannel(6135))
+        assertEquals(233, ChannelUtils.frequencyToChannel(7115))
+        assertEquals("320 MHz", ChannelUtils.channelWidthLabel(320))
+        assertEquals("6G", ChannelUtils.bandShortLabel(WifiBand.BAND_6_GHZ))
+    }
+
+    @Test
     fun `rssiToQuality follows UI specification thresholds`() {
         assertEquals(SignalQuality.GOOD, ChannelUtils.rssiToQuality(-58))
         assertEquals(SignalQuality.GOOD, ChannelUtils.rssiToQuality(-64))

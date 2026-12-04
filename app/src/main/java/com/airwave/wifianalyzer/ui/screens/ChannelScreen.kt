@@ -40,11 +40,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.airwave.wifianalyzer.domain.ChannelUtils
+import com.airwave.wifianalyzer.domain.OuiLookup
 import com.airwave.wifianalyzer.domain.PlainLanguageAdvisor
 import com.airwave.wifianalyzer.domain.model.ChannelAnalysisResult
 import com.airwave.wifianalyzer.domain.model.ChannelScore
 import com.airwave.wifianalyzer.domain.model.ConfigWarning
+import com.airwave.wifianalyzer.domain.model.LocationPermissionLevel
 import com.airwave.wifianalyzer.domain.model.PlainExplanation
+import com.airwave.wifianalyzer.domain.model.RoamingSuggestion
 import com.airwave.wifianalyzer.domain.model.ScannedWifiAp
 import com.airwave.wifianalyzer.domain.model.SignalQuality
 import com.airwave.wifianalyzer.domain.model.WifiBand
@@ -54,6 +57,7 @@ import com.airwave.wifianalyzer.ui.components.ChannelChartCanvas
 import com.airwave.wifianalyzer.ui.components.LeftAccentStrip
 import com.airwave.wifianalyzer.ui.components.LocationPermissionCard
 import com.airwave.wifianalyzer.ui.components.LocationServiceOffBanner
+import com.airwave.wifianalyzer.ui.components.PreciseLocationCard
 import com.airwave.wifianalyzer.ui.components.SectionEyebrow
 import com.airwave.wifianalyzer.ui.theme.LocalSemanticColors
 import com.airwave.wifianalyzer.ui.theme.monoTabular
@@ -64,6 +68,7 @@ fun ChannelScreen(
     state: AirWaveUiState,
     onSelectBand: (WifiBand) -> Unit,
     onRefreshScan: () -> Unit,
+    onExportCsv: () -> Unit,
     onExplain: (PlainExplanation) -> Unit,
     onRequestPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
@@ -78,14 +83,26 @@ fun ChannelScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (!state.hasLocationPermission) {
-            item {
-                LocationPermissionCard(
-                    onRequestPermission = onRequestPermission,
-                    onOpenAppSettings = onOpenAppSettings
-                )
+        when (state.locationPermissionLevel) {
+            LocationPermissionLevel.NONE -> {
+                item {
+                    LocationPermissionCard(
+                        onRequestPermission = onRequestPermission,
+                        onOpenAppSettings = onOpenAppSettings
+                    )
+                }
+                return@LazyColumn
             }
-            return@LazyColumn
+            LocationPermissionLevel.COARSE_ONLY -> {
+                item {
+                    PreciseLocationCard(
+                        onRequestPermission = onRequestPermission,
+                        onOpenAppSettings = onOpenAppSettings
+                    )
+                }
+                return@LazyColumn
+            }
+            LocationPermissionLevel.FINE -> Unit
         }
 
         if (!state.isLocationEnabled) {
@@ -99,17 +116,21 @@ fun ChannelScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val count24 = state.scanResults.count { it.band == WifiBand.BAND_24_GHZ }
                 val count5 = state.scanResults.count { it.band == WifiBand.BAND_5_GHZ }
+                val count6 = state.scanResults.count { it.band == WifiBand.BAND_6_GHZ }
                 BandSwitcherBar(
                     selectedBand = state.selectedBand,
                     count24 = count24,
                     count5 = count5,
+                    count6 = count6,
                     onSelectBand = onSelectBand
                 )
                 ScanStatusLine(
                     lastUpdatedText = state.lastUpdatedLabel,
                     isThrottled = state.isThrottled,
+                    isScanning = state.isScanning,
                     throttleNotice = state.throttleMessage,
-                    onRefresh = onRefreshScan
+                    onRefresh = onRefreshScan,
+                    onExport = onExportCsv
                 )
             }
         }
@@ -122,6 +143,15 @@ fun ChannelScreen(
                     onExplain(PlainLanguageAdvisor.explainChannelRecommendation(analysis))
                 }
             )
+        }
+
+        analysis.roamingSuggestion?.let { suggestion ->
+            item {
+                RoamingStrip(
+                    suggestion = suggestion,
+                    onClick = { onExplain(PlainLanguageAdvisor.explainRoaming(suggestion)) }
+                )
+            }
         }
 
         // Conditional configuration warnings
@@ -139,10 +169,11 @@ fun ChannelScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionEyebrow(
-                    text = if (state.selectedBand == WifiBand.BAND_24_GHZ) {
-                        "Spektrum & Overlap 2.4 GHz"
-                    } else {
-                        "Kepadatan Channel 5 GHz"
+                    text = when (state.selectedBand) {
+                        WifiBand.BAND_24_GHZ -> "Spektrum & Overlap 2.4 GHz"
+                        WifiBand.BAND_5_GHZ -> "Kepadatan Channel 5 GHz"
+                        WifiBand.BAND_6_GHZ -> "Kepadatan Channel 6 GHz"
+                        WifiBand.UNKNOWN -> "Kepadatan Channel"
                     }
                 )
                 Surface(
@@ -187,7 +218,7 @@ fun ChannelScreen(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
                         Text(
-                            text = "Belum ada jaringan ${state.selectedBand.label} terdeteksi. Pastikan Wi-Fi & Lokasi aktif lalu tekan Pindai.",
+                            text = "Belum ada jaringan ${state.selectedBand.label} terdeteksi. Pastikan Wi-Fi & Lokasi aktif lalu tekan Pindai. Jika lokasi hanya 'Perkiraan', daftar Wi-Fi tidak akan muncul di Android.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(14.dp)
@@ -223,6 +254,7 @@ private fun BandSwitcherBar(
     selectedBand: WifiBand,
     count24: Int,
     count5: Int,
+    count6: Int,
     onSelectBand: (WifiBand) -> Unit
 ) {
     Surface(
@@ -237,15 +269,21 @@ private fun BandSwitcherBar(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             BandTabButton(
-                label = "2.4 GHz ($count24)",
+                label = "2.4G ($count24)",
                 selected = selectedBand == WifiBand.BAND_24_GHZ,
                 onClick = { onSelectBand(WifiBand.BAND_24_GHZ) },
                 modifier = Modifier.weight(1f)
             )
             BandTabButton(
-                label = "5 GHz ($count5)",
+                label = "5G ($count5)",
                 selected = selectedBand == WifiBand.BAND_5_GHZ,
                 onClick = { onSelectBand(WifiBand.BAND_5_GHZ) },
+                modifier = Modifier.weight(1f)
+            )
+            BandTabButton(
+                label = "6G ($count6)",
+                selected = selectedBand == WifiBand.BAND_6_GHZ,
+                onClick = { onSelectBand(WifiBand.BAND_6_GHZ) },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -276,7 +314,8 @@ private fun BandTabButton(
                 style = MaterialTheme.typography.labelMedium.monoTabular().copy(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                 ),
-                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
             )
         }
     }
@@ -286,8 +325,10 @@ private fun BandTabButton(
 private fun ScanStatusLine(
     lastUpdatedText: String,
     isThrottled: Boolean,
+    isScanning: Boolean,
     throttleNotice: String?,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onExport: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
@@ -301,26 +342,48 @@ private fun ScanStatusLine(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            OutlinedButton(
+                onClick = onExport,
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp)
+            ) {
+                Icon(
+                    imageVector = AirWaveIcons.Share,
+                    contentDescription = null,
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("CSV", style = MaterialTheme.typography.labelMedium)
+            }
+            Spacer(modifier = Modifier.width(6.dp))
             OutlinedButton(
                 onClick = onRefresh,
                 shape = RoundedCornerShape(8.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Icon(
                     imageVector = AirWaveIcons.Refresh,
                     contentDescription = null,
                     modifier = Modifier.size(14.dp)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(5.dp))
                 Text("Pindai", style = MaterialTheme.typography.labelMedium)
             }
         }
-        if (isThrottled || throttleNotice != null) {
+        if (isScanning || isThrottled || throttleNotice != null) {
             Text(
-                text = throttleNotice ?: "Android membatasi pemindaian otomatis (maks. 4x per 2 menit) untuk hemat baterai.",
+                text = throttleNotice ?: if (isScanning) {
+                    "Sedang memindai Wi-Fi sekitar…"
+                } else {
+                    "Android membatasi pemindaian otomatis (maks. 4x per 2 menit) untuk hemat baterai."
+                },
                 style = MaterialTheme.typography.bodySmall,
-                color = LocalSemanticColors.current.moderate
+                color = if (isThrottled) {
+                    LocalSemanticColors.current.moderate
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
         }
     }
@@ -332,8 +395,13 @@ private fun RecommendationStrip(
     onExplain: () -> Unit
 ) {
     val semantic = LocalSemanticColors.current
+    val accent = if (analysis.recommendedChannel != null) {
+        semantic.good
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
     LeftAccentStrip(
-        accentColor = semantic.good,
+        accentColor = accent,
         onClick = onExplain
     ) {
         Row(
@@ -345,7 +413,7 @@ private fun RecommendationStrip(
                 Text(
                     text = analysis.recommendationTitle,
                     style = MaterialTheme.typography.titleMedium.tabular(),
-                    color = semantic.good
+                    color = accent
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -362,6 +430,39 @@ private fun RecommendationStrip(
                 modifier = Modifier.size(16.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun RoamingStrip(
+    suggestion: RoamingSuggestion,
+    onClick: () -> Unit
+) {
+    val semantic = LocalSemanticColors.current
+    LeftAccentStrip(
+        accentColor = semantic.moderate,
+        onClick = onClick
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = AirWaveIcons.Route,
+                contentDescription = null,
+                tint = semantic.moderate,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "Saran Pindah Titik Akses",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = semantic.moderate
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "HP masih menempel di ${suggestion.currentRssiDbm} dBm, padahal ada titik ${suggestion.betterBand.label} dengan SSID sama di ${suggestion.betterRssiDbm} dBm (+${suggestion.gainDb} dB).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }
 
@@ -402,7 +503,15 @@ private fun ChannelComparisonStrip(
     val keyScores = if (band == WifiBand.BAND_24_GHZ) {
         scores.filter { it.channel in listOf(1, 6, 11) }
     } else {
-        scores.filter { !it.isDfs }.take(4)
+        val recommended = scores.firstOrNull { it.isRecommended }?.channel
+        val priority = listOfNotNull(recommended, connectedChannel)
+            .distinct()
+            .mapNotNull { channel -> scores.firstOrNull { it.channel == channel } }
+        val remainingSlots = (4 - priority.size).coerceAtLeast(0)
+        val others = scores
+            .filter { it.channel !in priority.map { p -> p.channel } }
+            .take(remainingSlots)
+        (priority + others).distinctBy { it.channel }.take(4).sortedBy { it.channel }
     }
     if (keyScores.isEmpty()) return
 
@@ -508,6 +617,7 @@ private fun NearbyApRow(ap: ScannedWifiAp) {
     val quality = ChannelUtils.rssiToQuality(ap.rssiDbm)
     val accent = semantic.colorFor(quality)
     val unlit = MaterialTheme.colorScheme.outlineVariant
+    val vendor = OuiLookup.vendorFor(ap.bssid)
 
     Row(
         modifier = Modifier
@@ -568,9 +678,14 @@ private fun NearbyApRow(ap: ScannedWifiAp) {
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Ch ${ap.channel} · ${ap.channelWidthMhz} MHz · ${ap.securityType}",
+                    text = buildString {
+                        append("Ch ${ap.channel} · ${ChannelUtils.channelWidthLabel(ap.channelWidthMhz)} · ${ap.securityType}")
+                        if (vendor != null) append(" · $vendor")
+                    },
                     style = MaterialTheme.typography.bodySmall.monoTabular(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

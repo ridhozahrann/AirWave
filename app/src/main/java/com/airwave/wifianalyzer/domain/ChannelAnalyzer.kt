@@ -18,6 +18,10 @@ object ChannelAnalyzer {
     private val channels24Ghz = (1..13).toList()
     private val preferredNonOverlapping24Ghz = listOf(1, 6, 11)
     private val standardNonDfs5Ghz = listOf(36, 40, 44, 48, 149, 153, 157, 161, 165)
+    private val sample6GhzChannels = listOf(1, 5, 37, 69, 101, 133, 165, 197, 229)
+
+    /** 6 GHz uses 20 MHz channel numbers 1, 5, 9 ... 233. */
+    private val channels6Ghz = generateSequence(1) { it + 4 }.takeWhile { it <= 233 }.toList()
 
     fun analyze(
         networks: List<ScannedWifiAp>,
@@ -32,19 +36,23 @@ object ChannelAnalyzer {
             isOwnRouterAp(ap, connected)
         }
 
-        return when (band) {
+        val result = when (band) {
             WifiBand.BAND_24_GHZ -> analyze24Ghz(networksInBand, interferingNetworks, connected)
             WifiBand.BAND_5_GHZ -> analyze5Ghz(networksInBand, interferingNetworks, connected)
+            WifiBand.BAND_6_GHZ -> analyze6Ghz(networksInBand, interferingNetworks, connected)
             else -> ChannelAnalysisResult(
                 band = band,
                 scores = emptyList(),
                 recommendedChannel = null,
                 recommendationTitle = "Pita ${band.label} belum didukung penuh",
-                recommendationReason = "Analisis channel difokuskan pada pita 2.4 GHz dan 5 GHz yang paling umum digunakan router rumah.",
+                recommendationReason = "Analisis channel difokuskan pada pita 2.4 GHz, 5 GHz, dan 6 GHz.",
                 warnings = emptyList(),
                 networksInBand = networksInBand
             )
         }
+        return result.copy(
+            roamingSuggestion = RoamingAnalyzer.suggest(connected, networks)
+        )
     }
 
     internal fun isOwnRouterAp(ap: ScannedWifiAp, connected: ConnectedWifiInfo?): Boolean {
@@ -131,6 +139,29 @@ object ChannelAnalyzer {
             Triple(targetChannel, normalizedScore, Pair(overlappingCount, directCount))
         }
 
+        if (networksInBand.isEmpty()) {
+            val emptyScores = rawScores.map { (channel, score, counts) ->
+                ChannelScore(
+                    channel = channel,
+                    congestionScore = score,
+                    level = congestionLevel(score),
+                    overlappingApCount = counts.first,
+                    directApCount = counts.second,
+                    isRecommended = false,
+                    isDfs = false
+                )
+            }
+            return ChannelAnalysisResult(
+                band = WifiBand.BAND_24_GHZ,
+                scores = emptyScores,
+                recommendedChannel = null,
+                recommendationTitle = "Belum Ada Data Pindai",
+                recommendationReason = "Tekan tombol Pindai untuk melihat kepadatan channel 2.4 GHz di sekitar Anda sebelum memilih channel.",
+                warnings = emptyList(),
+                networksInBand = emptyList()
+            )
+        }
+
         val candidatePool = rawScores.filter { it.first in preferredNonOverlapping24Ghz }
         val connectedInBand = connected?.takeIf { it.band == WifiBand.BAND_24_GHZ }
         val bestCandidate = candidatePool.minWithOrNull(
@@ -162,7 +193,7 @@ object ChannelAnalyzer {
             )
         }
 
-        val bestScoreObj = scores.first { it.channel == recommendedChannel }
+        val bestScoreObj = scores.firstOrNull { it.channel == recommendedChannel }
         val currentScoreObj = connectedInBand?.let { conn -> scores.firstOrNull { it.channel == conn.channel } }
         val neighborTotal = interferingNetworks.size
         val recommendationTitle = when {
@@ -173,14 +204,18 @@ object ChannelAnalyzer {
             else ->
                 "Saran Terbaik: Gunakan Channel $recommendedChannel"
         }
-        val recommendationReason = buildRecommendationReason(
-            bandLabel = "2.4 GHz",
-            recommendedChannel = recommendedChannel,
-            bestScore = bestScoreObj,
-            currentScore = currentScoreObj,
-            neighborTotal = neighborTotal,
-            connectedInBand = connectedInBand
-        )
+        val recommendationReason = if (bestScoreObj == null) {
+            "Pindai ulang jaringan untuk melihat kepadatan 2.4 GHz di sekitar Anda."
+        } else {
+            buildRecommendationReason(
+                bandLabel = "2.4 GHz",
+                recommendedChannel = recommendedChannel,
+                bestScore = bestScoreObj,
+                currentScore = currentScoreObj,
+                neighborTotal = neighborTotal,
+                connectedInBand = connectedInBand
+            )
+        }
 
         val warnings = buildWarnings(
             band = WifiBand.BAND_24_GHZ,
@@ -234,6 +269,29 @@ object ChannelAnalyzer {
 
             val normalizedScore = (load * 45.0).roundToInt().coerceIn(0, 100)
             Triple(targetChannel, normalizedScore, Pair(overlappingCount, directCount))
+        }
+
+        if (networksInBand.isEmpty()) {
+            val emptyScores = rawScores.map { (channel, score, counts) ->
+                ChannelScore(
+                    channel = channel,
+                    congestionScore = score,
+                    level = congestionLevel(score),
+                    overlappingApCount = counts.first,
+                    directApCount = counts.second,
+                    isRecommended = false,
+                    isDfs = ChannelUtils.isDfs5GhzChannel(channel)
+                )
+            }
+            return ChannelAnalysisResult(
+                band = WifiBand.BAND_5_GHZ,
+                scores = emptyScores,
+                recommendedChannel = null,
+                recommendationTitle = "Belum Ada Data Pindai",
+                recommendationReason = "Tekan tombol Pindai untuk melihat kepadatan channel 5 GHz di sekitar Anda sebelum memilih channel.",
+                warnings = emptyList(),
+                networksInBand = emptyList()
+            )
         }
 
         val nonDfsPool = rawScores.filter { !ChannelUtils.isDfs5GhzChannel(it.first) }
@@ -305,6 +363,139 @@ object ChannelAnalyzer {
             recommendationTitle = recommendationTitle,
             recommendationReason = recommendationReason,
             warnings = warnings,
+            networksInBand = networksInBand
+        )
+    }
+
+    private fun analyze6Ghz(
+        networksInBand: List<ScannedWifiAp>,
+        interferingNetworks: List<ScannedWifiAp>,
+        connected: ConnectedWifiInfo?
+    ): ChannelAnalysisResult {
+        val connectedInBand = connected?.takeIf { it.band == WifiBand.BAND_6_GHZ }
+        val rawScores = channels6Ghz.map { targetChannel ->
+            var load = 0.0
+            var overlappingCount = 0
+            var directCount = 0
+
+            for (ap in interferingNetworks) {
+                val factor = overlapFactor6Ghz(
+                    targetChannel = targetChannel,
+                    apChannel = ap.channel,
+                    apWidthMhz = ap.channelWidthMhz
+                )
+                if (factor > 0.0) {
+                    overlappingCount++
+                    if (ap.channel == targetChannel) {
+                        directCount++
+                    }
+                    load += rssiWeight(ap.rssiDbm) * factor
+                }
+            }
+
+            val normalizedScore = (load * 45.0).roundToInt().coerceIn(0, 100)
+            Triple(targetChannel, normalizedScore, Pair(overlappingCount, directCount))
+        }
+
+        if (networksInBand.isEmpty()) {
+            val emptyScores = sample6GhzChannels.map { channel ->
+                ChannelScore(
+                    channel = channel,
+                    congestionScore = 0,
+                    level = CongestionLevel.QUIET,
+                    overlappingApCount = 0,
+                    directApCount = 0,
+                    isRecommended = false
+                )
+            }
+            return ChannelAnalysisResult(
+                band = WifiBand.BAND_6_GHZ,
+                scores = emptyScores,
+                recommendedChannel = null,
+                recommendationTitle = "Belum Ada Data Pindai",
+                recommendationReason = "Pindai dulu untuk melihat kepadatan 6 GHz. Pita ini biasanya sangat lega jika router Anda mendukung Wi-Fi 6E/7.",
+                warnings = emptyList(),
+                networksInBand = emptyList()
+            )
+        }
+
+        val bestCandidate = rawScores.minWithOrNull(
+            compareBy<Triple<Int, Int, Pair<Int, Int>>> { it.second }
+                .thenBy { it.third.first }
+                .thenByDescending { it.first == connectedInBand?.channel }
+                .thenBy { it.first }
+        )
+        val currentCandidate = rawScores.firstOrNull { it.first == connectedInBand?.channel }
+        val recommendedChannel = if (
+            currentCandidate != null &&
+            bestCandidate != null &&
+            (currentCandidate.second - bestCandidate.second) < SWITCH_HYSTERESIS_POINTS
+        ) {
+            currentCandidate.first
+        } else {
+            bestCandidate?.first ?: 1
+        }
+
+        // 6 GHz has 59 possible 20 MHz channels. Keep the chart readable by showing
+        // detected channels plus the recommendation, capped at 20 bars.
+        val detected = networksInBand.map { it.channel }.distinct()
+        val displaySet = (detected + listOfNotNull(recommendedChannel, connectedInBand?.channel))
+            .distinct()
+        val displayChannels = if (displaySet.size <= 20) {
+            displaySet.sorted()
+        } else {
+            val kept = rawScores
+                .filter { it.first in displaySet }
+                .sortedByDescending { it.second }
+                .take(19)
+                .map { it.first }
+            (kept + listOfNotNull(recommendedChannel)).distinct().sorted()
+        }
+
+        val scores = rawScores
+            .filter { it.first in displayChannels }
+            .map { (channel, score, counts) ->
+                ChannelScore(
+                    channel = channel,
+                    congestionScore = score,
+                    level = congestionLevel(score),
+                    overlappingApCount = counts.first,
+                    directApCount = counts.second,
+                    isRecommended = channel == recommendedChannel,
+                    isDfs = false
+                )
+            }
+
+        val bestScoreObj = scores.firstOrNull { it.channel == recommendedChannel }
+        val currentScoreObj = connectedInBand?.let { conn -> scores.firstOrNull { it.channel == conn.channel } }
+        val recommendationTitle = when {
+            connectedInBand?.channel == recommendedChannel ->
+                "Channel $recommendedChannel Sudah Optimal"
+            connectedInBand != null ->
+                "Saran Terbaik: Pindah ke Channel $recommendedChannel"
+            else ->
+                "Saran Terbaik: Gunakan Channel $recommendedChannel"
+        }
+        val recommendationReason = if (bestScoreObj == null) {
+            "Pindai ulang jaringan untuk melihat kepadatan 6 GHz di sekitar Anda."
+        } else {
+            buildRecommendationReason(
+                bandLabel = "6 GHz",
+                recommendedChannel = recommendedChannel,
+                bestScore = bestScoreObj,
+                currentScore = currentScoreObj,
+                neighborTotal = interferingNetworks.size,
+                connectedInBand = connectedInBand
+            )
+        }
+
+        return ChannelAnalysisResult(
+            band = WifiBand.BAND_6_GHZ,
+            scores = scores,
+            recommendedChannel = recommendedChannel,
+            recommendationTitle = recommendationTitle,
+            recommendationReason = recommendationReason,
+            warnings = emptyList(),
             networksInBand = networksInBand
         )
     }
@@ -412,6 +603,27 @@ object ChannelAnalyzer {
         val bondedChannels = bonded5GhzChannels(apChannel, apWidthMhz)
         if (targetChannel in bondedChannels) return 0.90
         return if (abs(targetChannel - apChannel) <= 4) 0.15 else 0.0
+    }
+
+    internal fun overlapFactor6Ghz(
+        targetChannel: Int,
+        apChannel: Int,
+        apWidthMhz: Int
+    ): Double {
+        if (targetChannel == apChannel) return 1.0
+        val distance = abs(targetChannel - apChannel)
+        val blockSpan = when {
+            apWidthMhz >= 320 -> 64
+            apWidthMhz >= 160 -> 32
+            apWidthMhz >= 80 -> 16
+            apWidthMhz >= 40 -> 8
+            else -> 4
+        }
+        return when {
+            distance <= 4 -> 0.55
+            distance <= blockSpan -> 0.25
+            else -> 0.0
+        }
     }
 
     private fun bonded5GhzChannels(primaryChannel: Int, widthMhz: Int): Set<Int> {

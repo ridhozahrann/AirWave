@@ -51,6 +51,30 @@ object GlossaryData {
                 )
             ),
             GlossaryEntry(
+                id = "band_6ghz",
+                title = "Apa itu 6 GHz (Wi-Fi 6E/7)?",
+                quickTag = "Pita Baru",
+                plainSummary = "6 GHz adalah pita frekuensi terbaru untuk Wi-Fi 6E dan Wi-Fi 7. Ruangnya sangat lega sehingga channel jarang bertabrakan, tetapi jangkauannya paling pendek dan hanya bisa dipakai jika HP serta router sama-sama mendukung.",
+                analogy = "Jika 2.4 GHz adalah jalan kampung yang panjang, dan 5 GHz jalan tol dalam kota, maka 6 GHz adalah jalan tol baru yang masih kosong. Sangat cepat, tetapi gerbang masuknya lebih sedikit.",
+                keyPoints = listOf(
+                    "Gunakan 6 GHz saat berada di ruangan yang sama dengan router dan ingin ping/kecepatan terbaik.",
+                    "Pita ini mudah terhalang tembok, jadi jangan berharap jangkauan sejauh 2.4 GHz.",
+                    "Lebar jalur 80/160 MHz (bahkan 320 MHz di Wi-Fi 7) umumnya aman karena pita masih sepi."
+                )
+            ),
+            GlossaryEntry(
+                id = "vendor_oui",
+                title = "Dari Mana Merek Router Terdeteksi?",
+                quickTag = "Vendor",
+                plainSummary = "AirWave menebak merek router dari 3 byte pertama alamat BSSID (OUI). Ini hanya petunjuk, karena sebagian perangkat memakai alamat acak atau chipset yang dipakai banyak merek.",
+                analogy = "Seperti menebak asal mobil dari pelat nomornya. Sering benar, tetapi bisa juga salah kalau pelatnya dipinjam atau diganti.",
+                keyPoints = listOf(
+                    "Vendor hint berguna saat ada banyak SSID dan Anda ingin tahu mana yang satu perangkat.",
+                    "Alamat yang diawali bit lokal (alamat acak/private) ditandai 'Privat/Acak'.",
+                    "Jangan gunakan vendor hint sebagai bukti keamanan; tetap verifikasi lewat halaman admin router."
+                )
+            ),
+            GlossaryEntry(
                 id = "ping_jitter_loss",
                 title = "Apa itu Ping, Jitter, dan Packet Loss?",
                 quickTag = "Latensi",

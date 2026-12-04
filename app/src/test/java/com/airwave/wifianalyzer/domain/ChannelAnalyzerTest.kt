@@ -165,6 +165,40 @@ class ChannelAnalyzerTest {
         assertEquals("Saran Terbaik: Pindah ke Channel 1", result.recommendationTitle)
     }
 
+    @Test
+    fun `6 GHz excludes own AP and avoids a congested channel`() {
+        val ownConnected = ConnectedWifiInfo(
+            ssid = "Home6E",
+            bssid = "aa:bb:cc:dd:ee:11",
+            rssiDbm = -55,
+            linkSpeedMbps = 1200,
+            frequencyMhz = 6135,
+            channel = 37,
+            band = WifiBand.BAND_6_GHZ,
+            channelWidthMhz = 160,
+            securityType = "WPA3",
+            gatewayIp = "192.168.1.1",
+            ipAddress = "192.168.1.25"
+        )
+
+        val scan = listOf(
+            ap("Home6E", "aa:bb:cc:dd:ee:11", -55, 6135, 37, 160, WifiBand.BAND_6_GHZ),
+            ap("Tetangga6G", "55:55:55:55:55:01", -50, 6135, 37, 160, WifiBand.BAND_6_GHZ)
+        )
+
+        val result = ChannelAnalyzer.analyze(scan, WifiBand.BAND_6_GHZ, ownConnected)
+        assertTrue(result.recommendedChannel != null)
+        assertTrue(result.recommendedChannel != 37)
+        assertEquals(2, result.networksInBand.size)
+    }
+
+    @Test
+    fun `empty scan reports no data instead of a fake recommendation`() {
+        val result = ChannelAnalyzer.analyze(emptyList(), WifiBand.BAND_5_GHZ, null)
+        assertEquals("Belum Ada Data Pindai", result.recommendationTitle)
+        assertTrue(result.recommendedChannel == null)
+    }
+
     private fun ap(
         ssid: String,
         bssid: String,

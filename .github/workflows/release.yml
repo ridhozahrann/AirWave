@@ -61,6 +61,16 @@ jobs:
             VERSION_CODE=1
           fi
 
+          # version.properties is committed as the canonical local version.
+          # Refuse to publish a tag that does not match it.
+          PROPERTIES_VERSION_NAME=$(sed -n 's/^versionName=//p' version.properties | head -n 1 | tr -d '[:space:]')
+          PROPERTIES_VERSION_CODE=$(sed -n 's/^versionCode=//p' version.properties | head -n 1 | tr -d '[:space:]')
+          if [ "$PROPERTIES_VERSION_NAME" != "$VERSION_NAME" ] || [ "$PROPERTIES_VERSION_CODE" != "$VERSION_CODE" ]; then
+            echo "ERROR: version.properties (${PROPERTIES_VERSION_NAME}/${PROPERTIES_VERSION_CODE}) does not match release (${VERSION_NAME}/${VERSION_CODE})."
+            echo "Bump version.properties before tagging the release."
+            exit 1
+          fi
+
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
@@ -77,31 +87,21 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          KEYSTORE_FILE="${RUNNER_TEMP}/airwave-release.jks"
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "Using repository release keystore from secrets."
-            echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
-            echo "AIRWAVE_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
-            echo "AIRWAVE_KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
-            echo "AIRWAVE_KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
-            echo "AIRWAVE_KEY_PASSWORD=${KEY_PASSWORD}" >> "$GITHUB_ENV"
-          else
-            echo "KEYSTORE_BASE64 secret not configured; generating ephemeral signing key."
-            EPHEMERAL_PASS="airwave-ci-$(date +%s)"
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE_FILE" \
-              -alias airwave \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 3650 \
-              -storepass "$EPHEMERAL_PASS" \
-              -keypass "$EPHEMERAL_PASS" \
-              -dname "CN=AirWave, OU=CI, O=AirWave, L=Jakarta, C=ID"
-            echo "AIRWAVE_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
-            echo "AIRWAVE_KEYSTORE_PASSWORD=${EPHEMERAL_PASS}" >> "$GITHUB_ENV"
-            echo "AIRWAVE_KEY_ALIAS=airwave" >> "$GITHUB_ENV"
-            echo "AIRWAVE_KEY_PASSWORD=${EPHEMERAL_PASS}" >> "$GITHUB_ENV"
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "ERROR: release signing secrets are incomplete."
+            echo "Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD."
+            echo "Ephemeral signing is intentionally not used: a different certificate would"
+            echo "force users to uninstall the existing AirWave app before updating."
+            exit 1
           fi
+
+          KEYSTORE_FILE="${RUNNER_TEMP}/airwave-release.jks"
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          echo "AIRWAVE_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+          echo "AIRWAVE_KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+          echo "AIRWAVE_KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
+          echo "AIRWAVE_KEY_PASSWORD=${KEY_PASSWORD}" >> "$GITHUB_ENV"
+          echo "Using the repository release keystore."
 
       - name: Build signed release APK
         run: >
@@ -109,6 +109,80 @@ jobs:
           -PversionName="${{ steps.version.outputs.version_name }}"
           -PversionCode="${{ steps.version.outputs.version_code }}"
           --stacktrace
+
+      - name: Verify APK signature, version, and monotonic update
+        shell: bash
+        env:
+          EXPECTED_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          EXPECTED_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: release APK was not produced at $APK"
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          BUILD_TOOLS=$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          if [ -z "$BUILD_TOOLS" ]; then
+            echo "ERROR: Android build-tools not found."
+            exit 1
+          fi
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          AAPT="$BUILD_TOOLS/aapt"
+
+          # 1. The APK must carry the exact certificate used by previous releases.
+          EXPECTED_CERT="41:8c:f6:e2:a5:e5:f4:84:ab:f2:14:99:d5:f8:77:dc:b4:f1:dc:c2:54:fd:85:57:8b:86:31:84:5d:14:5e:97"
+          ACTUAL_CERT=$("$APKSIGNER" verify --print-certs "$APK" \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' \
+            | head -n 1 | tr '[:upper:]' '[:lower:]')
+          if [ -z "$ACTUAL_CERT" ]; then
+            echo "ERROR: APK is not signed (apksigner found no signer)."
+            exit 1
+          fi
+          if [ "$ACTUAL_CERT" != "$EXPECTED_CERT" ]; then
+            echo "ERROR: APK signing certificate changed!"
+            echo "  expected: $EXPECTED_CERT"
+            echo "  actual:   $ACTUAL_CERT"
+            echo "Users would have to uninstall the old app. Refusing to publish."
+            exit 1
+          fi
+          echo "Signature certificate matches the stable AirWave release key."
+
+          # 2. The APK manifest must carry the version we are publishing.
+          BADGING=$("$AAPT" dump badging "$APK")
+          ACTUAL_CODE=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='[^']*' versionCode='\([0-9]*\)'.*/\1/p" | head -n 1)
+          ACTUAL_NAME=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='[^']*' versionCode='[0-9]*' versionName='\([^']*\)'.*/\1/p" | head -n 1)
+          if [ "$ACTUAL_CODE" != "$EXPECTED_VERSION_CODE" ] || [ "$ACTUAL_NAME" != "$EXPECTED_VERSION_NAME" ]; then
+            echo "ERROR: APK version mismatch."
+            echo "  expected: ${EXPECTED_VERSION_NAME} (${EXPECTED_VERSION_CODE})"
+            echo "  actual:   ${ACTUAL_NAME} (${ACTUAL_CODE})"
+            exit 1
+          fi
+          echo "APK version ${ACTUAL_NAME} (${ACTUAL_CODE}) is correct."
+
+          # 3. Refuse to publish a versionCode that cannot update the latest release.
+          LATEST_JSON=$(curl -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest" || true)
+          LATEST_TAG=$(printf '%s' "$LATEST_JSON" | jq -r '.tag_name // empty')
+          if [ -n "$LATEST_TAG" ] && [ "$LATEST_TAG" != "$TAG_NAME" ]; then
+            LATEST_VERSION="${LATEST_TAG#v}"
+            IFS='.' read -r L_MAJOR L_MINOR L_PATCH_RAW <<< "$LATEST_VERSION"
+            L_PATCH="${L_PATCH_RAW%%-*}"
+            if [[ "$L_MAJOR" =~ ^[0-9]+$ ]] && [[ "${L_MINOR:-0}" =~ ^[0-9]+$ ]] && [[ "${L_PATCH:-0}" =~ ^[0-9]+$ ]]; then
+              LATEST_CODE=$(( L_MAJOR * 10000 + ${L_MINOR:-0} * 100 + ${L_PATCH:-0} ))
+              if [ "$ACTUAL_CODE" -le "$LATEST_CODE" ]; then
+                echo "ERROR: versionCode ${ACTUAL_CODE} is not greater than latest release ${LATEST_TAG} (${LATEST_CODE})."
+                echo "Android would refuse to install this APK over the published version."
+                exit 1
+              fi
+              echo "versionCode ${ACTUAL_CODE} > latest published ${LATEST_CODE}."
+            fi
+          fi
 
       - name: Prepare release artifacts & SHA-256
         id: artifacts

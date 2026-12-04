@@ -31,6 +31,7 @@ import com.airwave.wifianalyzer.domain.model.PlainExplanation
 import com.airwave.wifianalyzer.domain.model.SignalQuality
 import com.airwave.wifianalyzer.ui.theme.LocalSemanticColors
 import com.airwave.wifianalyzer.ui.theme.tabular
+import java.util.Locale
 
 /**
  * Flat, hairline-friendly telemetry cell pairing a technical readout (with tabular figures)
@@ -42,10 +43,10 @@ fun MetricWithPlainInfo(
     label: String,
     technicalValue: String,
     plainSummary: String,
+    modifier: Modifier = Modifier,
     quality: SignalQuality? = null,
     explanation: PlainExplanation,
-    onExplain: (PlainExplanation) -> Unit,
-    modifier: Modifier = Modifier
+    onExplain: (PlainExplanation) -> Unit
 ) {
     val semantic = LocalSemanticColors.current
     val accentColor: Color = when (quality) {
@@ -65,7 +66,7 @@ fun MetricWithPlainInfo(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = label.uppercase(),
+                text = label.uppercase(Locale.ROOT),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
@@ -144,7 +145,7 @@ fun SectionEyebrow(
     modifier: Modifier = Modifier
 ) {
     Text(
-        text = text.uppercase(),
+        text = text.uppercase(Locale.ROOT),
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier

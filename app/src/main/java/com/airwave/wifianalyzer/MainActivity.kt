@@ -12,12 +12,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.airwave.wifianalyzer.ui.AirWaveApp
+import com.airwave.wifianalyzer.ui.AirWaveEvent
 import com.airwave.wifianalyzer.ui.AirWaveViewModel
 import com.airwave.wifianalyzer.ui.theme.AirWaveTheme
 
@@ -43,13 +45,56 @@ class MainActivity : ComponentActivity() {
 
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
-                        if (event == Lifecycle.Event.ON_RESUME) {
-                            viewModel.onResumeRefresh()
+                        when (event) {
+                            Lifecycle.Event.ON_START -> {
+                                viewModel.startWifiObservation()
+                                viewModel.onResumeRefresh()
+                            }
+                            Lifecycle.Event.ON_RESUME -> viewModel.onResumeRefresh()
+                            Lifecycle.Event.ON_STOP -> viewModel.stopWifiObservation()
+                            else -> Unit
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose {
                         lifecycleOwner.lifecycle.removeObserver(observer)
+                    }
+                }
+
+                LaunchedEffect(Unit) {
+                    viewModel.events.collect { event ->
+                        when (event) {
+                            is AirWaveEvent.InstallApk -> {
+                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(
+                                        event.uri,
+                                        "application/vnd.android.package-archive"
+                                    )
+                                    addFlags(
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                            Intent.FLAG_ACTIVITY_NEW_TASK
+                                    )
+                                }
+                                runCatching { startActivity(intent) }
+                            }
+                            is AirWaveEvent.ShareFile -> {
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = event.mimeType
+                                    putExtra(Intent.EXTRA_STREAM, event.uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                runCatching {
+                                    startActivity(
+                                        Intent.createChooser(send, "Bagikan laporan AirWave")
+                                    )
+                                }
+                            }
+                            is AirWaveEvent.OpenUrl -> {
+                                runCatching {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(event.url)))
+                                }
+                            }
+                        }
                     }
                 }
 

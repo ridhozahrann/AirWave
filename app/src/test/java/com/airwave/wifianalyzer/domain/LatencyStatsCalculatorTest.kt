@@ -2,6 +2,7 @@ package com.airwave.wifianalyzer.domain
 
 import com.airwave.wifianalyzer.domain.model.SignalQuality
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -52,6 +53,34 @@ class LatencyStatsCalculatorTest {
         assertEquals(SignalQuality.MODERATE, result.status)
         assertTrue(result.summary.contains("Wi-Fi ke router lancar", ignoreCase = true))
         assertTrue(result.internetLossPercent > 0)
+    }
+
+    @Test
+    fun `gateway that blocks probes is not blamed when internet still works`() {
+        val result = LatencyStatsCalculator.computeSummary(
+            gatewaySamplesMs = listOf(null, null, null, null, null),
+            internetSamplesMs = listOf(21.0, 23.0, 22.0, 24.0, 21.0, 22.0),
+            dnsTarget = "1.1.1.1",
+            timestampMillis = 1000L
+        )
+
+        assertEquals(SignalQuality.MODERATE, result.status)
+        assertTrue(result.summary.contains("internet", ignoreCase = true))
+        assertTrue(result.detailAdvice.contains("memblokir", ignoreCase = true))
+        assertFalse(result.summary.contains("Koneksi dari HP ke router bermasalah", ignoreCase = true))
+    }
+
+    @Test
+    fun `gateway blocking probes plus dead internet is still reported as a problem`() {
+        val result = LatencyStatsCalculator.computeSummary(
+            gatewaySamplesMs = listOf(null, null, null, null, null),
+            internetSamplesMs = listOf(null, null, null, null, null, null),
+            dnsTarget = "1.1.1.1",
+            timestampMillis = 1000L
+        )
+
+        assertEquals(SignalQuality.WEAK, result.status)
+        assertTrue(result.summary.contains("internet", ignoreCase = true))
     }
 
     @Test

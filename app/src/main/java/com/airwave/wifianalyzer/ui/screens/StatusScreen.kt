@@ -43,24 +43,32 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.airwave.wifianalyzer.BuildConfig
 import com.airwave.wifianalyzer.data.LatencyTestProgress
 import com.airwave.wifianalyzer.domain.ChannelUtils
 import com.airwave.wifianalyzer.domain.PlainLanguageAdvisor
 import com.airwave.wifianalyzer.domain.model.ConnectedWifiInfo
 import com.airwave.wifianalyzer.domain.model.LatencyProbeResult
+import com.airwave.wifianalyzer.domain.model.LocationPermissionLevel
 import com.airwave.wifianalyzer.domain.model.PlainExplanation
 import com.airwave.wifianalyzer.domain.model.SignalQuality
+import com.airwave.wifianalyzer.domain.model.WifiBand
 import com.airwave.wifianalyzer.ui.AirWaveUiState
 import com.airwave.wifianalyzer.ui.components.AirWaveIcons
 import com.airwave.wifianalyzer.ui.components.LeftAccentStrip
 import com.airwave.wifianalyzer.ui.components.LocationPermissionCard
 import com.airwave.wifianalyzer.ui.components.LocationServiceOffBanner
 import com.airwave.wifianalyzer.ui.components.MetricWithPlainInfo
+import com.airwave.wifianalyzer.ui.components.PreciseLocationCard
 import com.airwave.wifianalyzer.ui.components.SectionEyebrow
+import com.airwave.wifianalyzer.ui.components.SignalHistoryChart
+import com.airwave.wifianalyzer.ui.components.UpdateAvailableBanner
+import com.airwave.wifianalyzer.ui.components.UpdateCheckCard
 import com.airwave.wifianalyzer.ui.components.WifiDisabledCard
 import com.airwave.wifianalyzer.ui.theme.LocalSemanticColors
 import com.airwave.wifianalyzer.ui.theme.monoTabular
 import com.airwave.wifianalyzer.ui.theme.tabular
+import java.util.Locale
 
 @Composable
 fun StatusScreen(
@@ -72,30 +80,125 @@ fun StatusScreen(
     onOpenAppSettings: () -> Unit,
     onOpenLocationSettings: () -> Unit,
     onOpenWifiSettings: () -> Unit,
+    onOpenRouterAdmin: () -> Unit,
+    onExportCsv: () -> Unit,
+    onOpenWalkTest: () -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onOpenReleasePage: () -> Unit,
+    onDismissActionMessage: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val semantic = LocalSemanticColors.current
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        if (!state.hasLocationPermission) {
-            item {
+        when (state.locationPermissionLevel) {
+            LocationPermissionLevel.NONE -> item {
                 LocationPermissionCard(
                     onRequestPermission = onRequestPermission,
                     onOpenAppSettings = onOpenAppSettings
                 )
             }
-        } else if (!state.isLocationEnabled) {
+            LocationPermissionLevel.COARSE_ONLY -> item {
+                PreciseLocationCard(
+                    onRequestPermission = onRequestPermission,
+                    onOpenAppSettings = onOpenAppSettings
+                )
+            }
+            LocationPermissionLevel.FINE -> {
+                if (!state.isLocationEnabled) {
+                    item {
+                        LocationServiceOffBanner(onOpenLocationSettings = onOpenLocationSettings)
+                    }
+                }
+            }
+        }
+
+        state.updateInfo?.let { info ->
             item {
-                LocationServiceOffBanner(onOpenLocationSettings = onOpenLocationSettings)
+                UpdateAvailableBanner(
+                    info = info,
+                    isDownloading = state.isDownloadingUpdate,
+                    message = state.updateMessage,
+                    onDownload = onDownloadUpdate,
+                    onOpenRelease = onOpenReleasePage
+                )
+            }
+        }
+
+        state.actionMessage?.let { message ->
+            item {
+                LeftAccentStrip(
+                    accentColor = semantic.moderate,
+                    onClick = onDismissActionMessage
+                ) {
+                    Text(
+                        text = "Pemberitahuan",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = semantic.moderate
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Ketuk untuk menutup.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
         val connected = state.connected
-        if (!state.isWifiEnabled || connected == null) {
+        if (!state.isWifiEnabled) {
             item {
                 WifiDisabledCard(onOpenWifiSettings = onOpenWifiSettings)
+            }
+        } else if (connected == null) {
+            item {
+                LeftAccentStrip(accentColor = semantic.moderate) {
+                    Text(
+                        text = "Wi-Fi aktif, detail jaringan belum terbaca",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (state.locationPermissionLevel != LocationPermissionLevel.FINE) {
+                            "Android membutuhkan izin lokasi presisi untuk membaca SSID dan kekuatan sinyal. Aktifkan izin presisi lalu coba lagi."
+                        } else {
+                            "Pastikan HP sudah terhubung ke salah satu jaringan Wi-Fi, lalu tarik halaman ini atau buka Pengaturan Wi-Fi."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = if (state.locationPermissionLevel != LocationPermissionLevel.FINE) {
+                                onRequestPermission
+                            } else {
+                                onOpenWifiSettings
+                            },
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                if (state.locationPermissionLevel != LocationPermissionLevel.FINE) {
+                                    "Aktifkan Izin"
+                                } else {
+                                    "Buka Wi-Fi"
+                                }
+                            )
+                        }
+                    }
+                }
             }
         } else {
             item {
@@ -103,6 +206,30 @@ fun StatusScreen(
                     connected = connected,
                     onExplain = onExplain
                 )
+            }
+
+            if (state.signalHistory.size >= 2) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionEyebrow(text = "Riwayat Sinyal · 3 Menit Terakhir")
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                SignalHistoryChart(samples = state.signalHistory)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Garis turun tajam berarti sinyal melemah saat Anda berpindah posisi.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             item {
@@ -113,6 +240,15 @@ fun StatusScreen(
                         onExplain = onExplain
                     )
                 }
+            }
+
+            item {
+                QuickActionsRow(
+                    walkTestCount = state.walkTestPoints.size,
+                    onOpenRouterAdmin = onOpenRouterAdmin,
+                    onExportCsv = onExportCsv,
+                    onOpenWalkTest = onOpenWalkTest
+                )
             }
 
             item {
@@ -130,6 +266,15 @@ fun StatusScreen(
                 }
             }
         }
+
+        item {
+            UpdateCheckCard(
+                versionName = BuildConfig.VERSION_NAME,
+                message = state.updateMessage,
+                isChecking = state.isCheckingUpdate,
+                onCheck = onCheckForUpdates
+            )
+        }
     }
 }
 
@@ -144,6 +289,7 @@ private fun SignalHeroStage(
     val accent = semantic.colorFor(quality)
     val qualityText = PlainLanguageAdvisor.signalQualityLabel(quality)
     val channelTag = if (connected.channel > 0) "Ch ${connected.channel}" else "—"
+    val speedText = if (connected.linkSpeedMbps > 0) "${connected.linkSpeedMbps} Mbps" else "—"
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -221,7 +367,7 @@ private fun SignalHeroStage(
                             color = accent
                         )
                         Text(
-                            text = "$percent% · ${connected.linkSpeedMbps} Mbps",
+                            text = "$percent% · $speedText",
                             style = MaterialTheme.typography.bodySmall.monoTabular(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -266,6 +412,72 @@ private fun SignalHeroStage(
 }
 
 @Composable
+private fun QuickActionsRow(
+    walkTestCount: Int,
+    onOpenRouterAdmin: () -> Unit,
+    onExportCsv: () -> Unit,
+    onOpenWalkTest: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionEyebrow(text = "Aksi Cepat")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onOpenRouterAdmin,
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = AirWaveIcons.Globe,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text("Admin Router", style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+                onClick = onExportCsv,
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = AirWaveIcons.Share,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text("Ekspor CSV", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        OutlinedButton(
+            onClick = onOpenWalkTest,
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(
+                imageVector = AirWaveIcons.Route,
+                contentDescription = null,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = if (walkTestCount == 0) {
+                    "Mulai Walk-Test Ruangan"
+                } else {
+                    "Walk-Test · $walkTestCount titik tercatat"
+                },
+                style = MaterialTheme.typography.labelMedium
+            )
+        }
+    }
+}
+
+@Composable
 private fun SignalMeterCanvas(
     percent: Int,
     accentColor: Color
@@ -291,7 +503,11 @@ private fun SignalMeterCanvas(
         val tickAreaH = 20.dp.toPx()
         val gap = 3.dp.toPx()
         val tickW = ((size.width - gap * (tickCount - 1)) / tickCount).coerceAtLeast(2.dp.toPx())
-        val activeTicks = ((percent / 100f) * tickCount).toInt().coerceIn(1, tickCount)
+        val activeTicks = if (percent <= 0) {
+            0
+        } else {
+            ((percent / 100f) * tickCount).toInt().coerceIn(1, tickCount)
+        }
 
         // Major ticks align roughly with -90, -75, -65, -50, -35 dBm
         val majorIndices = mapOf(
@@ -334,8 +550,8 @@ private fun NetworkTelemetryGrid(
     connected: ConnectedWifiInfo,
     onExplain: (PlainExplanation) -> Unit
 ) {
-    val isWide24 = connected.band.label == "2.4 GHz" && (connected.channelWidthMhz ?: 20) >= 40
-    val widthValue = connected.channelWidthMhz?.let { "$it MHz" } ?: "—"
+    val isWide24 = connected.band == WifiBand.BAND_24_GHZ && (connected.channelWidthMhz ?: 20) >= 40
+    val widthValue = connected.channelWidthMhz?.let { ChannelUtils.channelWidthLabel(it) } ?: "—"
     val widthQuality = when {
         connected.channelWidthMhz == null -> null
         isWide24 -> SignalQuality.MODERATE
@@ -356,7 +572,7 @@ private fun NetworkTelemetryGrid(
             ) {
                 MetricWithPlainInfo(
                     label = "Link Speed",
-                    technicalValue = "${connected.linkSpeedMbps} Mbps",
+                    technicalValue = if (connected.linkSpeedMbps > 0) "${connected.linkSpeedMbps} Mbps" else "—",
                     plainSummary = if (connected.linkSpeedMbps >= 100) "Jalur udara ke router lega." else "Jalur udara terbatas.",
                     explanation = PlainLanguageAdvisor.explainLinkSpeed(connected),
                     onExplain = onExplain,
@@ -371,7 +587,7 @@ private fun NetworkTelemetryGrid(
                     label = "Frekuensi",
                     technicalValue = "${connected.frequencyMhz} MHz",
                     plainSummary = "Pita ${connected.band.label}, Ch ${connected.channel}.",
-                    explanation = PlainLanguageAdvisor.explainLinkSpeed(connected),
+                    explanation = PlainLanguageAdvisor.explainFrequency(connected),
                     onExplain = onExplain,
                     modifier = Modifier.weight(1f)
                 )
@@ -405,7 +621,7 @@ private fun NetworkTelemetryGrid(
                     label = "Router IP",
                     technicalValue = connected.gatewayIp ?: "—",
                     plainSummary = "Alamat admin router lokal.",
-                    explanation = PlainLanguageAdvisor.explainGatewayPing(null),
+                    explanation = PlainLanguageAdvisor.explainGatewayAddress(connected),
                     onExplain = onExplain,
                     modifier = Modifier.weight(1f)
                 )
@@ -521,13 +737,19 @@ private fun HealthTestPanel(
                     ) {
                         MetricWithPlainInfo(
                             label = "Ping Router",
-                            technicalValue = result.gatewayPingMs?.let { "${"%.1f".format(it)} ms" } ?: "Gagal",
-                            plainSummary = if (result.gatewayPingMs != null && result.gatewayPingMs <= 20.0) {
-                                "Jalur lokal lancar."
-                            } else {
-                                "Lokal agak terhambat."
+                            technicalValue = result.gatewayPingMs?.let {
+                                "${"%.1f".format(Locale.ROOT, it)} ms"
+                            } ?: "Tidak menjawab",
+                            plainSummary = when {
+                                result.gatewayPingMs != null && result.gatewayPingMs <= 20.0 ->
+                                    "Jalur lokal lancar."
+                                result.gatewayPingMs != null -> "Lokal agak terhambat."
+                                result.internetPingMs != null -> "Router blokir ping (bisa normal)."
+                                else -> "Tidak merespons."
                             },
                             quality = when {
+                                result.gatewayPingMs == null && result.internetPingMs != null ->
+                                    SignalQuality.MODERATE
                                 result.gatewayPingMs == null -> SignalQuality.WEAK
                                 result.gatewayPingMs <= 15.0 -> SignalQuality.GOOD
                                 result.gatewayPingMs <= 30.0 -> SignalQuality.MODERATE
@@ -544,7 +766,9 @@ private fun HealthTestPanel(
                         )
                         MetricWithPlainInfo(
                             label = "Ping Internet",
-                            technicalValue = result.internetPingMs?.let { "${"%.0f".format(it)} ms" } ?: "Gagal",
+                            technicalValue = result.internetPingMs?.let {
+                                "${"%.0f".format(Locale.ROOT, it)} ms"
+                            } ?: "Gagal",
                             plainSummary = "DNS ${result.dnsTarget}.",
                             quality = when {
                                 result.internetPingMs == null -> SignalQuality.WEAK
@@ -567,14 +791,16 @@ private fun HealthTestPanel(
                     ) {
                         MetricWithPlainInfo(
                             label = "Jitter",
-                            technicalValue = result.internetJitterMs?.let { "${"%.1f".format(it)} ms" } ?: "—",
-                            plainSummary = if ((result.internetJitterMs ?: 99.0) <= 12.0) {
-                                "Jeda paket rata."
-                            } else {
-                                "Jeda naik-turun."
+                            technicalValue = result.internetJitterMs?.let {
+                                "${"%.1f".format(Locale.ROOT, it)} ms"
+                            } ?: "—",
+                            plainSummary = when {
+                                result.internetJitterMs == null -> "Belum ada sampel."
+                                result.internetJitterMs <= 12.0 -> "Jeda paket rata."
+                                else -> "Jeda naik-turun."
                             },
                             quality = when {
-                                result.internetJitterMs == null -> SignalQuality.WEAK
+                                result.internetJitterMs == null -> SignalQuality.MODERATE
                                 result.internetJitterMs <= 10.0 -> SignalQuality.GOOD
                                 result.internetJitterMs <= 22.0 -> SignalQuality.MODERATE
                                 else -> SignalQuality.WEAK

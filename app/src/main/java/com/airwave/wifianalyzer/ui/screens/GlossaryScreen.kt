@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,10 +39,12 @@ import com.airwave.wifianalyzer.domain.GlossaryEntry
 import com.airwave.wifianalyzer.ui.components.AirWaveIcons
 import com.airwave.wifianalyzer.ui.components.SectionEyebrow
 import com.airwave.wifianalyzer.ui.theme.monoTabular
+import java.util.Locale
 
 @Composable
 fun GlossaryScreen(
     gatewayIp: String?,
+    onOpenRouterAdmin: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val entries = remember(gatewayIp) { GlossaryData.entries(gatewayIp) }
@@ -64,6 +67,24 @@ fun GlossaryScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        if (gatewayIp != null) {
+            item {
+                OutlinedButton(
+                    onClick = onOpenRouterAdmin,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Icon(
+                        imageVector = AirWaveIcons.Globe,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Buka Admin Router · $gatewayIp")
+                }
             }
         }
 
@@ -137,7 +158,7 @@ private fun GlossaryRow(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = entry.quickTag.uppercase(),
+                        text = entry.quickTag.uppercase(Locale.ROOT),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
