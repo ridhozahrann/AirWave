@@ -148,7 +148,12 @@ jobs:
           "$APKSIGNER" version
 
           # 1. The APK must carry the exact certificate used by previous releases.
-          EXPECTED_CERT="41:8c:f6:e2:a5:e5:f4:84:ab:f2:14:99:d5:f8:77:dc:b4:f1:dc:c2:54:fd:85:57:8b:86:31:84:5d:14:5e:97"
+          # Compare hex only: some apksigner versions print "aa:bb:cc" while others
+          # print "aabbcc", and build-tools may prefix the line with "V2 Signer:".
+          EXPECTED_CERT="418cf6e2a5e5f484abf21499d5f877dcb4f1dcc254fd85578b8631845d145e97"
+          normalize_cert() {
+            tr '[:upper:]' '[:lower:]' | tr -cd '0-9a-f'
+          }
           VERIFY_OUTPUT=$("$APKSIGNER" verify --print-certs "$APK" 2>&1) || {
             echo "$VERIFY_OUTPUT"
             echo "ERROR: apksigner could not verify the APK."
@@ -159,8 +164,7 @@ jobs:
             | grep -i 'certificate SHA-256 digest' \
             | head -n 1 \
             | sed 's/.*digest:[[:space:]]*//' \
-            | tr -d '[:space:]' \
-            | tr '[:upper:]' '[:lower:]')
+            | normalize_cert)
           if [ -z "$ACTUAL_CERT" ]; then
             echo "ERROR: no SHA-256 signer certificate found in apksigner output."
             echo "APK contents (META-INF):"
