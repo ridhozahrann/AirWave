@@ -1,123 +1,186 @@
-# AirWave — Wi-Fi Channel & Signal Helper
+<p align="center">
+  <img src="docs/logo.svg" width="120" height="120" alt="AirWave logo">
+</p>
 
-Aplikasi Android **ringan, cepat, dan mudah dipahami** untuk mengecek kondisi jaringan Wi-Fi, menemukan *channel* 2.4 GHz / 5 GHz / 6 GHz yang paling sepi, serta mendiagnosis masalah sinyal maupun latensi — lengkap dengan **Penjelasan Gampang** dalam bahasa sehari-hari untuk setiap metrik teknis.
+<h1 align="center">AirWave</h1>
 
-## Fitur Utama
+<p align="center">Wi-Fi channel analysis and signal diagnostics for Android.</p>
 
-- **Status Koneksi Saat Ini**
-  - Menampilkan SSID aktif, pita frekuensi (`2.4 GHz` / `5 GHz` / `6 GHz`), nomor *channel*, jenis keamanan (`WPA2`/`WPA3`), alamat IP router (*gateway*), *link speed* (`Mbps`), lebar jalur (`20/40/80/160/320 MHz`), dan kekuatan sinyal (`dBm` + persentase + indikator warna semantik).
-  - **Riwayat sinyal** tiga menit terakhir untuk melihat apakah sinyal melemah saat Anda berpindah posisi.
-  - **Cek Kesehatan Koneksi** (*on-demand*, hemat baterai): menguji *ping* ke router lokal (*gateway*) dan DNS publik (`1.1.1.1` / `9.9.9.9`), mengukur *jitter* dan *packet loss*, serta menyimpulkan apakah kendala berasal dari Wi-Fi lokal atau koneksi internet/ISP.
-  - Router yang memblokir ICMP/TCP tidak lagi otomatis dituduh sebagai Wi-Fi lemah.
-- **Analisis Channel & Rekomendasi Optimal**
-  - Visualisasi berbasis `Canvas` Compose (ringan tanpa pustaka grafik eksternal): kurva *overlap* `2.4 GHz`, grafik kepadatan `5 GHz`, dan grafik kepadatan `6 GHz`.
-  - Perhitungan skor *congestion/overlap* dan rekomendasi *channel* terbaik (`1 / 6 / 11` untuk `2.4 GHz`, non-DFS untuk `5 GHz`, channel lega untuk `6 GHz`).
-  - Peringatan otomatis bila router memakai lebar jalur `40 MHz` di pita `2.4 GHz`.
-  - **Deteksi sticky AP/roaming**: memberi saran pindah titik akses jika HP masih menempel di titik lemah padahal ada titik lain dengan SSID sama yang jauh lebih kuat.
-  - Label vendor router (best-effort dari OUI BSSID) dan status `Belum Ada Data Pindai` yang jujur saat belum ada hasil scan.
-- **Walk-Test Ruangan**
-  - Catat kekuatan sinyal per titik (mis. dekat router, kamar tengah, kamar belakang), lihat titik terkuat/terlemah, dan bandingkan rata-rata.
-  - Data walk-test disimpan lokal dan ikut masuk ke laporan CSV.
-- **Ekspor & Aksi Cepat**
-  - Ekspor laporan CSV berisi jaringan terhubung, analisis channel, daftar AP di sekitar, dan titik walk-test.
-  - Tombol langsung ke halaman admin router dari alamat gateway.
-- **Pembaruan Tanpa Uninstall**
-  - Pemeriksa pembaruan memakai GitHub Releases API, mengunduh APK resmi, memverifikasi checksum SHA-256, lalu membuka pemasang Android.
-  - APK rilis selalu ditandatangani dengan kunci yang sama dan `versionCode` yang selalu naik, sehingga update bisa dipasang menimpa versi lama tanpa menghapus aplikasi.
-- **Kamus Penjelasan Gampang (Interaktif)**
-  - Penjelasan bahasa awam untuk istilah *dBm*, *Channel & Overlap*, perbedaan *2.4 GHz vs 5 GHz vs 6 GHz*, *Ping/Jitter/Packet Loss*, *Link Speed*, vendor/OUI, serta panduan mengganti *channel* router (otomatis menampilkan IP *gateway* router Anda).
-- **Patuh Aturan Android**
-  - Penjelasan jujur soal izin Lokasi (Fine vs Coarse), deteksi jika GPS/Lokasi sistem mati, serta informasi *last updated* dan pemberitahuan wajar saat OS menahan pemindaian (*scan throttling*).
+<p align="center">
+  <a href="https://github.com/ridhozahrann/AirWave/releases/latest"><img src="https://img.shields.io/github/v/release/ridhozahrann/AirWave?style=flat-square&label=release" alt="Latest release"></a>
+  <a href="https://github.com/ridhozahrann/AirWave/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ridhozahrann/AirWave/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status"></a>
+  <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0 or newer">
+  <img src="https://img.shields.io/badge/Kotlin-2.1-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.1">
+</p>
 
-## Struktur Proyek
+## Overview
 
-```text
-app/src/main/java/com/airwave/wifianalyzer/
-├── domain/         # Model murni, kalkulator channel, roaming, statistik latensi, kamus & penasihat bahasa awam
-├── data/           # WifiRepository, NetworkHealthTester, UpdateChecker, ReportExporter, WalkTestStore
-└── ui/             # Jetpack Compose + Material 3 (Clean Telemetry, tabular numbers, Canvas chart)
-```
+AirWave reads the Wi-Fi network the device is connected to and the access points visible around it. It shows channel occupancy on 2.4, 5 and 6 GHz, recommends the least congested channel, measures latency to the local gateway and public resolvers, and records signal strength while you move through a building. Every metric is paired with a plain-language explanation, and the collected data can be exported as CSV.
 
-## Build Lokal
+The app is written in Kotlin with Jetpack Compose and uses no third-party charting or networking libraries. The in-app copy is currently in Indonesian.
 
-Prasyarat: **JDK 21** dan **Android SDK (API 35)**.
+## Features
 
-Versi default dibaca dari `version.properties`, jadi build lokal cukup:
+### Connection status
+
+- Active SSID, band, channel, security type, gateway address, link speed, channel width and signal strength, with a semantic color indicator.
+- Three-minute signal history so a drop can be tied to a change of position.
+- On-demand health check that pings the gateway and public DNS resolvers, measures jitter and packet loss, and separates local Wi-Fi problems from upstream or ISP problems.
+- Routers that drop ICMP or common probe ports are reported as inconclusive instead of being counted as weak Wi-Fi.
+
+### Channel analysis
+
+- Overlap curve for 2.4 GHz and density charts for 5 and 6 GHz, drawn directly on a Compose `Canvas`.
+- Congestion score and recommended channel: 1, 6 or 11 on 2.4 GHz, non-DFS channels on 5 GHz, and clear channels on 6 GHz.
+- Warning when a 40 MHz channel width is used on 2.4 GHz.
+- Sticky-AP detection when the device stays on a weak access point while a stronger one with the same SSID is available.
+- Vendor label derived from the BSSID OUI when a match exists.
+
+### Walk test
+
+- Record signal strength at labelled locations, such as next to the router, the middle of the room and the far room.
+- Compare the strongest and weakest points and the average across the run.
+- Results are stored on the device and included in the CSV report.
+
+### Reports and shortcuts
+
+- CSV export covering the current connection, channel analysis, nearby access points and walk-test points.
+- One-tap shortcut to the router administration page, using the detected gateway address.
+
+### Updates
+
+- Checks the GitHub Releases API, downloads the published APK, verifies its SHA-256 digest and opens the system installer.
+- Release builds are signed with a stable key and a monotonically increasing `versionCode`, so an update installs over the existing app without uninstalling it first.
+
+### Glossary
+
+- Plain-language entries for dBm, channel overlap, the differences between 2.4, 5 and 6 GHz, ping, jitter, packet loss, link speed, OUI and vendor names, and changing the channel on a router.
+
+### Android behaviour
+
+- Distinguishes fine from coarse location permission and explains why a scan needs fine location.
+- Detects when system location is disabled.
+- Shows the last scan time and explains scan throttling applied by the OS.
+
+## Requirements
+
+| Component | Version |
+| --- | --- |
+| JDK | 21 |
+| Android SDK Platform | 35 |
+| Minimum Android | 8.0 (API 26) |
+| Target Android | 15 (API 35) |
+
+## Install
+
+Download `AirWave-vX.Y.Z.apk` from the [latest release](https://github.com/ridhozahrann/AirWave/releases/latest) and open it on the device. Android 8.0 or newer is required.
+
+Published APKs use the same signing certificate and an increasing `versionCode`, so a new release can be installed directly over an older one. Debug builds use the `.debug` application ID suffix and can be installed alongside the release build.
+
+## Build
 
 ```bash
-# Jalankan unit test
+# Unit tests
 ./gradlew testDebugUnitTest
 
-# Build APK Debug
+# Debug APK
 ./gradlew assembleDebug
 
-# Build APK Release (minified + shrinkResources + signed)
+# Release APK (minified, resources shrunk, signed)
 ./gradlew assembleRelease
 ```
 
-Di Windows PowerShell:
+On Windows PowerShell:
 
 ```powershell
 .\gradlew.bat testDebugUnitTest assembleDebug
 ```
 
-Untuk menimpa versi secara sementara (mis. saat menguji update):
+### Versioning
+
+`version.properties` is the source of truth for local builds:
+
+```properties
+versionName=1.2.0
+versionCode=10200
+```
+
+`versionCode` is derived from the semantic version as `major * 10000 + minor * 100 + patch`. A version can be overridden for a one-off build:
 
 ```bash
 ./gradlew assembleRelease -PversionName=1.2.1 -PversionCode=10201
 ```
 
-### Signing Release Lokal
+### Release signing
 
-Buat/isi file `keystore/keystore-credentials.txt` (sudah di-*gitignore*):
+Create `keystore/keystore-credentials.txt` (ignored by Git):
 
 ```text
 KEYSTORE_PATH=C:\path\keystore\airwave-release.jks
 KEY_ALIAS=airwave
-PASSWORD=password-keystore-dan-key
+PASSWORD=keystore-and-key-password
 ```
 
-`assembleRelease` akan gagal jika kredensial signing tidak tersedia. Ini disengaja: APK rilis tidak boleh jatuh ke kunci sementara yang berbeda, karena pengguna harus meng-uninstall aplikasi lama untuk memasangnya.
+`assembleRelease` fails when these credentials are missing. This is intentional: an APK signed with a different key cannot be installed over the existing app, so the build never falls back to a temporary keystore.
 
-## Otomatisasi Release APK (GitHub Actions)
+## Continuous integration
 
-Proyek ini memiliki dua *workflow* di `.github/workflows/`:
+Two workflows live in `.github/workflows/`:
 
-1. **`ci.yml`** — Berjalan otomatis di setiap `push` ke `main` dan *pull request* untuk menjalankan unit test serta memverifikasi kompilasi APK debug.
-2. **`release.yml`** — Membangun APK *release* yang sudah di-*minify*, di-*sign*, diverifikasi sertifikat/versinya, dihitung *checksum* SHA-256-nya, lalu dipublikasikan otomatis ke **GitHub Releases**.
+- `ci.yml` runs on every push to `main` and on pull requests. It executes the unit tests and builds a debug APK.
+- `release.yml` runs on a `v*` tag or from the Actions tab. It runs the tests, builds and signs the release APK, verifies it, and publishes it to GitHub Releases.
 
-### Cara Memicu Release Baru
+### Cutting a release
 
-1. Naikkan `versionName` dan `versionCode` di `version.properties` (mis. `1.2.0` / `10200`).
-2. Commit perubahan tersebut.
-3. Pilih salah satu:
+1. Set `versionName` and `versionCode` in `version.properties` to the new version.
+2. Commit the change and push it to `main`.
+3. Create and push the tag:
 
-- **Opsi 1 — Push Git Tag (`vX.Y.Z`):**
-  ```bash
-  git tag -a v1.2.0 -m "Release v1.2.0"
-  git push origin v1.2.0
-  ```
-- **Opsi 2 — Manual dari Tab Actions:**
-  Buka **Actions → Release APK → Run workflow**, masukkan nomor versi (mis. `1.2.0`), lalu jalankan.
+   ```bash
+   git tag -a v1.2.0 -m "Release v1.2.0"
+   git push origin v1.2.0
+   ```
 
-Workflow akan menolak rilis jika versi tag tidak sama dengan `version.properties`.
+   Alternatively, open **Actions → Release APK → Run workflow** and enter the version without the `v` prefix.
 
-### Signing Keystore (GitHub Secrets)
+The workflow rejects a tag whose version does not match `version.properties`.
 
-Agar seluruh rilis APK ditandatangani dengan kunci rilis yang konsisten (sehingga update APK bisa langsung di-install menimpa versi sebelumnya), konfigurasi *repository secrets* berikut:
+### Required secrets
 
-- `KEYSTORE_BASE64` — isi file `.jks` dalam format Base64
-- `KEYSTORE_PASSWORD` — password keystore
-- `KEY_ALIAS` — alias kunci di dalam keystore
-- `KEY_PASSWORD` — password alias kunci
+| Secret | Purpose |
+| --- | --- |
+| `KEYSTORE_BASE64` | Release keystore encoded as Base64 |
+| `KEYSTORE_PASSWORD` | Keystore password |
+| `KEY_ALIAS` | Key alias inside the keystore |
+| `KEY_PASSWORD` | Password for the key alias |
 
-Keempat secret bersifat **wajib**. Workflow tidak lagi membuat keystore sementara. Sebelum publish, workflow juga memverifikasi:
+All four are required. Before publishing, the workflow verifies that:
 
-- sertifikat APK sama dengan kunci rilis AirWave yang stabil;
-- `versionCode`/`versionName` di APK sesuai tag;
-- `versionCode` lebih besar dari rilis terbaru di GitHub Releases.
+- the APK is signed with the stable AirWave certificate;
+- the manifest `versionCode` and `versionName` match the tag;
+- the `versionCode` is higher than the latest published release, so Android will accept the update.
 
-## Spesifikasi Acuan
+The release contains the APK and a matching `.sha256` checksum file.
 
-- [Product Requirements Document (PRD)](product_requirements_document_wi_fi_channel_signal_helper.md)
-- [Panduan Desain UI & Arsitektur Tampilan](panduan_desain_ui_arsitektur_tampilan.md)
+## Project structure
+
+```text
+app/src/main/java/com/airwave/wifianalyzer/
+├── domain/    # Models, channel analysis, roaming detection, latency statistics, glossary
+├── data/      # Wi-Fi repository, health tester, update checker, CSV exporter, walk-test storage
+└── ui/        # Jetpack Compose screens, components and Canvas charts
+```
+
+## Tech stack
+
+- Kotlin 2.1 and Jetpack Compose with Material 3
+- Android Gradle Plugin 8.9, R8 minification and resource shrinking for release builds
+- Kotlin coroutines and AndroidX Lifecycle
+- JUnit 4 unit tests covering channel analysis, latency statistics, roaming detection and update version parsing
+
+## Documentation
+
+- [Product requirements](product_requirements_document_wi_fi_channel_signal_helper.md)
+- [UI design and screen architecture](panduan_desain_ui_arsitektur_tampilan.md)
+
+Both documents are written in Indonesian.
