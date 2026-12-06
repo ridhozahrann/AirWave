@@ -199,6 +199,67 @@ class ChannelAnalyzerTest {
         assertTrue(result.recommendedChannel == null)
     }
 
+    @Test
+    fun `PSC helper only accepts the 6 GHz preferred scanning channels`() {
+        listOf(5, 21, 37, 69, 133, 229).forEach { channel ->
+            assertTrue("$channel should be PSC", ChannelAnalyzer.isPsc6GhzChannel(channel))
+        }
+        listOf(1, 9, 13, 33, 233).forEach { channel ->
+            assertTrue("$channel should not be PSC", !ChannelAnalyzer.isPsc6GhzChannel(channel))
+        }
+    }
+
+    @Test
+    fun `6 GHz recommendation stays on a PSC channel`() {
+        val ownConnected = ConnectedWifiInfo(
+            ssid = "Home6E",
+            bssid = "aa:bb:cc:dd:ee:11",
+            rssiDbm = -55,
+            linkSpeedMbps = 1200,
+            frequencyMhz = 6135,
+            channel = 37,
+            band = WifiBand.BAND_6_GHZ,
+            channelWidthMhz = 160,
+            securityType = "WPA3",
+            gatewayIp = "192.168.1.1",
+            ipAddress = "192.168.1.25"
+        )
+
+        val scan = listOf(
+            ap("Home6E", "aa:bb:cc:dd:ee:11", -55, 6135, 37, 160, WifiBand.BAND_6_GHZ),
+            ap("Tetangga6G", "55:55:55:55:55:01", -50, 6135, 37, 160, WifiBand.BAND_6_GHZ)
+        )
+
+        val result = ChannelAnalyzer.analyze(scan, WifiBand.BAND_6_GHZ, ownConnected)
+        val recommended = result.recommendedChannel
+        assertTrue(recommended != null)
+        assertTrue(
+            "recommended channel $recommended is not PSC",
+            ChannelAnalyzer.isPsc6GhzChannel(recommended!!)
+        )
+    }
+
+    @Test
+    fun `2_4 GHz warns to move bands when 1, 6 and 11 are all crowded`() {
+        val scan = listOf(
+            ap("Tetangga1a", "66:66:66:66:66:01", -40, 2412, 1, 20),
+            ap("Tetangga1b", "66:66:66:66:66:02", -42, 2412, 1, 20),
+            ap("Tetangga1c", "66:66:66:66:66:03", -44, 2412, 1, 20),
+            ap("Tetangga6a", "66:66:66:66:66:04", -40, 2437, 6, 20),
+            ap("Tetangga6b", "66:66:66:66:66:05", -42, 2437, 6, 20),
+            ap("Tetangga6c", "66:66:66:66:66:06", -44, 2437, 6, 20),
+            ap("Tetangga11a", "66:66:66:66:66:07", -40, 2462, 11, 20),
+            ap("Tetangga11b", "66:66:66:66:66:08", -42, 2462, 11, 20),
+            ap("Tetangga11c", "66:66:66:66:66:09", -44, 2462, 11, 20)
+        )
+
+        val result = ChannelAnalyzer.analyze(scan, WifiBand.BAND_24_GHZ, null)
+        assertTrue(
+            "expected crowded warning, got ${result.warnings.map { it.title }}",
+            result.warnings.any { it.title == "2.4 GHz Sangat Padat" }
+        )
+    }
+
     private fun ap(
         ssid: String,
         bssid: String,

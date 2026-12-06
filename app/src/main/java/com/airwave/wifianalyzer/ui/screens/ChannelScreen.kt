@@ -359,6 +359,7 @@ private fun ScanStatusLine(
             Spacer(modifier = Modifier.width(6.dp))
             OutlinedButton(
                 onClick = onRefresh,
+                enabled = !isScanning,
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             ) {

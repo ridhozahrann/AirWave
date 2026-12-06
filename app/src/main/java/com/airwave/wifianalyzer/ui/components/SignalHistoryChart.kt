@@ -13,6 +13,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -39,11 +41,24 @@ fun SignalHistoryChart(
             fontFamily = FontFamily.Monospace
         )
     }
+    val description = remember(samples) {
+        if (samples.size < 2) {
+            "Grafik riwayat sinyal. Menunggu sampel sinyal."
+        } else {
+            val first = samples.first().rssiDbm
+            val last = samples.last().rssiDbm
+            val lowest = samples.minOf { it.rssiDbm }
+            val highest = samples.maxOf { it.rssiDbm }
+            "Grafik riwayat sinyal dari ${samples.size} sampel. " +
+                "Awal $first dBm, terakhir $last dBm, terendah $lowest dBm, tertinggi $highest dBm."
+        }
+    }
 
     Canvas(
         modifier = modifier
             .fillMaxWidth()
             .height(92.dp)
+            .semantics { contentDescription = description }
     ) {
         val leftPad = 34.dp.toPx()
         val rightPad = 8.dp.toPx()

@@ -1,6 +1,7 @@
 package com.airwave.wifianalyzer.data
 
 import android.content.Context
+import androidx.core.content.edit
 import com.airwave.wifianalyzer.domain.model.WalkTestPoint
 import com.airwave.wifianalyzer.domain.model.WifiBand
 import org.json.JSONArray
@@ -54,11 +55,11 @@ class WalkTestStore(context: Context) {
                 }
             )
         }
-        prefs.edit().putString(KEY_POINTS, array.toString()).apply()
+        prefs.edit { putString(KEY_POINTS, array.toString()) }
     }
 
     fun clear() {
-        prefs.edit().remove(KEY_POINTS).apply()
+        prefs.edit { remove(KEY_POINTS) }
     }
 
     companion object {

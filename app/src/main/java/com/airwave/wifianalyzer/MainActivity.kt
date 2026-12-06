@@ -14,6 +14,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -27,8 +28,38 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: AirWaveViewModel by viewModels()
 
+    /**
+     * APK waiting for the user to allow "install unknown apps". We retry the
+     * install as soon as the user comes back from the system settings page.
+     */
+    private var pendingInstallUri: Uri? = null
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_PENDING_INSTALL, pendingInstallUri?.toString())
+    }
+
+    private fun launchInstaller(uri: Uri) {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_ACTIVITY_NEW_TASK
+            )
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            viewModel.notifyAction(
+                "Tidak bisa membuka pemasang aplikasi. Aktifkan izin " +
+                    "\"Instal aplikasi tidak dikenal\" untuk AirWave, lalu coba lagi."
+            )
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingInstallUri = savedInstanceState?.getString(KEY_PENDING_INSTALL)?.toUri()
         enableEdgeToEdge()
 
         setContent {
@@ -50,7 +81,14 @@ class MainActivity : ComponentActivity() {
                                 viewModel.startWifiObservation()
                                 viewModel.onResumeRefresh()
                             }
-                            Lifecycle.Event.ON_RESUME -> viewModel.onResumeRefresh()
+                            Lifecycle.Event.ON_RESUME -> {
+                                viewModel.onResumeRefresh()
+                                val pending = pendingInstallUri
+                                if (pending != null && packageManager.canRequestPackageInstalls()) {
+                                    pendingInstallUri = null
+                                    launchInstaller(pending)
+                                }
+                            }
                             Lifecycle.Event.ON_STOP -> viewModel.stopWifiObservation()
                             else -> Unit
                         }
@@ -65,17 +103,28 @@ class MainActivity : ComponentActivity() {
                     viewModel.events.collect { event ->
                         when (event) {
                             is AirWaveEvent.InstallApk -> {
-                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(
-                                        event.uri,
-                                        "application/vnd.android.package-archive"
+                                if (!packageManager.canRequestPackageInstalls()) {
+                                    pendingInstallUri = event.uri
+                                    viewModel.notifyAction(
+                                        "Izinkan AirWave memasang aplikasi, lalu kembali ke sini. " +
+                                            "Pemasangan akan dilanjutkan otomatis."
                                     )
-                                    addFlags(
-                                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                                            Intent.FLAG_ACTIVITY_NEW_TASK
-                                    )
+                                    try {
+                                        startActivity(
+                                            Intent(
+                                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                                "package:$packageName".toUri()
+                                            )
+                                        )
+                                    } catch (_: Exception) {
+                                        viewModel.notifyAction(
+                                            "Buka Pengaturan > Aplikasi > AirWave > Instal aplikasi " +
+                                                "tidak dikenal, aktifkan izinnya, lalu coba lagi."
+                                        )
+                                    }
+                                } else {
+                                    launchInstaller(event.uri)
                                 }
-                                runCatching { startActivity(intent) }
                             }
                             is AirWaveEvent.ShareFile -> {
                                 val send = Intent(Intent.ACTION_SEND).apply {
@@ -83,15 +132,23 @@ class MainActivity : ComponentActivity() {
                                     putExtra(Intent.EXTRA_STREAM, event.uri)
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
-                                runCatching {
+                                try {
                                     startActivity(
                                         Intent.createChooser(send, "Bagikan laporan AirWave")
+                                    )
+                                } catch (_: Exception) {
+                                    viewModel.notifyAction(
+                                        "Tidak ada aplikasi yang bisa membagikan laporan CSV."
                                     )
                                 }
                             }
                             is AirWaveEvent.OpenUrl -> {
-                                runCatching {
-                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(event.url)))
+                                try {
+                                    startActivity(Intent(Intent.ACTION_VIEW, event.url.toUri()))
+                                } catch (_: Exception) {
+                                    viewModel.notifyAction(
+                                        "Tidak ada aplikasi yang bisa membuka tautan ini."
+                                    )
                                 }
                             }
                         }
@@ -125,5 +182,9 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    private companion object {
+        const val KEY_PENDING_INSTALL = "pending_install_uri"
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -26,10 +27,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,10 +58,12 @@ fun WalkTestScreen(
     onAddPoint: (String) -> Unit,
     onRemovePoint: (String) -> Unit,
     onClear: () -> Unit,
+    onExportCsv: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val points = state.walkTestPoints
-    var label by remember { mutableStateOf("") }
+    var label by rememberSaveable { mutableStateOf("") }
+    var showClearConfirm by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -131,7 +136,13 @@ fun WalkTestScreen(
                             }
                             if (points.isNotEmpty()) {
                                 OutlinedButton(
-                                    onClick = onClear,
+                                    onClick = onExportCsv,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text("Ekspor CSV")
+                                }
+                                OutlinedButton(
+                                    onClick = { showClearConfirm = true },
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
                                     Text("Hapus Semua")
@@ -223,6 +234,33 @@ fun WalkTestScreen(
                 }
             }
         }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("Hapus semua titik walk-test?") },
+            text = {
+                Text(
+                    "Sebanyak ${points.size} titik akan dihapus permanen dan tidak bisa dikembalikan."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearConfirm = false
+                        onClear()
+                    }
+                ) {
+                    Text("Hapus Semua")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text("Batal")
+                }
+            }
+        )
     }
 }
 

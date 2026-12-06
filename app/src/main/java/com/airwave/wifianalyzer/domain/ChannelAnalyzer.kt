@@ -23,6 +23,15 @@ object ChannelAnalyzer {
     /** 6 GHz uses 20 MHz channel numbers 1, 5, 9 ... 233. */
     private val channels6Ghz = generateSequence(1) { it + 4 }.takeWhile { it <= 233 }.toList()
 
+    /**
+     * Preferred Scanning Channels. Wi-Fi 6E/7 clients only scan these 20 MHz
+     * channels during discovery, so a network parked on a non-PSC channel is
+     * harder for clients to find and roam to.
+     */
+    private val psc6GhzChannels = (5..229 step 16).toList()
+
+    internal fun isPsc6GhzChannel(channel: Int): Boolean = channel in psc6GhzChannels
+
     fun analyze(
         networks: List<ScannedWifiAp>,
         band: WifiBand,
@@ -217,12 +226,24 @@ object ChannelAnalyzer {
             )
         }
 
-        val warnings = buildWarnings(
+        val baseWarnings = buildWarnings(
             band = WifiBand.BAND_24_GHZ,
             scores = scores,
             recommendedChannel = recommendedChannel,
             connected = connectedInBand
         )
+        val preferredScores = scores.filter { it.channel in preferredNonOverlapping24Ghz }
+        val allPreferredCrowded = preferredScores.isNotEmpty() &&
+            preferredScores.all { it.congestionScore >= 65 }
+        val warnings = if (allPreferredCrowded) {
+            baseWarnings + ConfigWarning(
+                title = "2.4 GHz Sangat Padat",
+                message = "Channel 1, 6, dan 11 semuanya ramai. Jika perangkat mendukung, pindah ke 5 GHz atau 6 GHz untuk koneksi yang lebih lega.",
+                severity = SignalQuality.MODERATE
+            )
+        } else {
+            baseWarnings
+        }
 
         return ChannelAnalysisResult(
             band = WifiBand.BAND_24_GHZ,
@@ -419,7 +440,11 @@ object ChannelAnalyzer {
             )
         }
 
-        val bestCandidate = rawScores.minWithOrNull(
+        // Prefer PSC channels so clients can discover the network quickly.
+        // Fall back to every channel when the scan contains no PSC data.
+        val pscPool = rawScores.filter { it.first in psc6GhzChannels }
+        val candidatePool = pscPool.ifEmpty { rawScores }
+        val bestCandidate = candidatePool.minWithOrNull(
             compareBy<Triple<Int, Int, Pair<Int, Int>>> { it.second }
                 .thenBy { it.third.first }
                 .thenByDescending { it.first == connectedInBand?.channel }

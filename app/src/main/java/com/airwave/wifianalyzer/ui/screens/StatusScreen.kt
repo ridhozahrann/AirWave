@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -27,6 +28,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -35,6 +37,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -70,6 +74,7 @@ import com.airwave.wifianalyzer.ui.theme.monoTabular
 import com.airwave.wifianalyzer.ui.theme.tabular
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StatusScreen(
     state: AirWaveUiState,
@@ -87,15 +92,21 @@ fun StatusScreen(
     onDownloadUpdate: () -> Unit,
     onOpenReleasePage: () -> Unit,
     onDismissActionMessage: () -> Unit,
+    onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val semantic = LocalSemanticColors.current
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+    PullToRefreshBox(
+        isRefreshing = state.isScanning,
+        onRefresh = onRefresh,
+        modifier = modifier.fillMaxSize()
     ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
         when (state.locationPermissionLevel) {
             LocationPermissionLevel.NONE -> item {
                 LocationPermissionCard(
@@ -174,7 +185,7 @@ fun StatusScreen(
                         text = if (state.locationPermissionLevel != LocationPermissionLevel.FINE) {
                             "Android membutuhkan izin lokasi presisi untuk membaca SSID dan kekuatan sinyal. Aktifkan izin presisi lalu coba lagi."
                         } else {
-                            "Pastikan HP sudah terhubung ke salah satu jaringan Wi-Fi, lalu tarik halaman ini atau buka Pengaturan Wi-Fi."
+                            "Pastikan HP sudah terhubung ke salah satu jaringan Wi-Fi, lalu tarik halaman ini ke bawah atau buka Pengaturan Wi-Fi."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -267,13 +278,14 @@ fun StatusScreen(
             }
         }
 
-        item {
-            UpdateCheckCard(
-                versionName = BuildConfig.VERSION_NAME,
-                message = state.updateMessage,
-                isChecking = state.isCheckingUpdate,
-                onCheck = onCheckForUpdates
-            )
+            item {
+                UpdateCheckCard(
+                    versionName = BuildConfig.VERSION_NAME,
+                    message = if (state.updateInfo == null) state.updateMessage else null,
+                    isChecking = state.isCheckingUpdate,
+                    onCheck = onCheckForUpdates
+                )
+            }
         }
     }
 }
@@ -498,6 +510,9 @@ private fun SignalMeterCanvas(
         modifier = Modifier
             .fillMaxWidth()
             .height(38.dp)
+            .semantics {
+                contentDescription = "Meter kekuatan sinyal $percent persen"
+            }
     ) {
         val tickCount = 28
         val tickAreaH = 20.dp.toPx()

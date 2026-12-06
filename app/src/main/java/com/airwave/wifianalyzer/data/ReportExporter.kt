@@ -26,10 +26,20 @@ object ReportExporter {
         val now = System.currentTimeMillis()
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date(now))
         val readableTime = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date(now))
-        val builder = StringBuilder()
+        // UTF-8 BOM so Excel on Windows detects the encoding and renders
+        // Indonesian characters correctly.
+        val builder = StringBuilder("\uFEFF")
 
         fun row(vararg cells: Any?) {
-            builder.append(cells.joinToString(",") { escape(it?.toString().orEmpty()) })
+            builder.append(
+                cells.joinToString(",") { cell ->
+                    when (cell) {
+                        null -> ""
+                        is Number, is Boolean -> cell.toString()
+                        else -> escapeCell(cell.toString())
+                    }
+                }
+            )
             builder.append("\r\n")
         }
 
@@ -118,9 +128,25 @@ object ReportExporter {
         )
     }
 
-    private fun escape(value: String): String {
-        val needsQuotes = value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r')
-        val escaped = value.replace("\"", "\"\"")
+    /**
+     * Neutralises spreadsheet formula injection. SSIDs and BSSIDs are attacker
+     * controlled, so a value such as `=HYPERLINK(...)` must never be interpreted
+     * as a formula when the report is opened in Excel or Google Sheets.
+     *
+     * Numeric cells are written without this guard by [exportCsv], so negative
+     * dBm values stay numeric.
+     */
+    internal fun escapeCell(value: String): String {
+        val neutralized = if (value.isNotEmpty() && value[0] in FORMULA_PREFIXES) {
+            "'$value"
+        } else {
+            value
+        }
+        val needsQuotes = neutralized.contains(',') || neutralized.contains('"') ||
+            neutralized.contains('\n') || neutralized.contains('\r')
+        val escaped = neutralized.replace("\"", "\"\"")
         return if (needsQuotes) "\"$escaped\"" else escaped
     }
+
+    private val FORMULA_PREFIXES = charArrayOf('=', '+', '-', '@', '\t', '\r')
 }

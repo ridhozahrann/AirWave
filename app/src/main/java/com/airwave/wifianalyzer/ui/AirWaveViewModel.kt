@@ -58,6 +58,8 @@ data class AirWaveUiState(
     val isTestingLatency: Boolean = false,
     val latencyProgress: LatencyTestProgress? = null,
     val latencyResult: LatencyProbeResult? = null,
+    /** Gateway the current latency result belongs to, so stale pings are not reused. */
+    val latencyGatewayIp: String? = null,
     val signalHistory: List<SignalSample> = emptyList(),
     val walkTestPoints: List<WalkTestPoint> = emptyList(),
     val updateInfo: AppUpdateInfo? = null,
@@ -89,6 +91,7 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
     private var latencyJob: Job? = null
     private var observeJob: Job? = null
     private var initialBandSynced = false
+    private var lastAppliedSequence = 0L
 
     init {
         startWifiObservation()
@@ -123,38 +126,48 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onResumeRefresh() {
-        val current = _uiState.value
-        val snapshot = repository.getCurrentSnapshot(
-            lastUpdatedMillis = current.lastScanUpdatedMillis,
-            isThrottled = current.isThrottled
-        )
-        applySnapshot(snapshot)
+        viewModelScope.launch {
+            val current = _uiState.value
+            val snapshot = repository.getCurrentSnapshot(
+                lastUpdatedMillis = current.lastScanUpdatedMillis,
+                isThrottled = current.isThrottled
+            )
+            applySnapshot(snapshot)
+        }
+    }
+
+    /** Pull-to-refresh: re-read connection state and ask Android for a scan. */
+    fun refreshAll() {
+        onResumeRefresh()
+        requestWifiScan()
     }
 
     fun requestWifiScan() {
-        when (repository.triggerScan()) {
-            ScanTriggerResult.STARTED -> {
-                _uiState.update {
-                    it.copy(
-                        isThrottled = false,
-                        isScanning = true,
-                        throttleMessage = "Sedang memindai Wi-Fi sekitar…"
-                    )
+        viewModelScope.launch {
+            when (withContext(Dispatchers.IO) { repository.triggerScan() }) {
+                ScanTriggerResult.STARTED -> {
+                    _uiState.update {
+                        it.copy(
+                            isThrottled = false,
+                            isScanning = true,
+                            throttleMessage = "Sedang memindai Wi-Fi sekitar…"
+                        )
+                    }
                 }
-            }
-            ScanTriggerResult.THROTTLED -> {
-                _uiState.update {
-                    it.copy(
-                        isThrottled = true,
-                        isScanning = false,
-                        throttleMessage = "Pemindaian ditahan sementara oleh Android (batas sistem 4x per 2 menit). Menampilkan hasil terbaru yang tersedia."
-                    )
+                ScanTriggerResult.THROTTLED -> {
+                    _uiState.update {
+                        it.copy(
+                            isThrottled = true,
+                            isScanning = false,
+                            throttleMessage = "Pemindaian ditahan sementara oleh Android (batas sistem 4x per 2 menit). Menampilkan hasil terbaru yang tersedia."
+                        )
+                    }
                 }
-            }
-            ScanTriggerResult.NO_PERMISSION,
-            ScanTriggerResult.LOCATION_OFF,
-            ScanTriggerResult.WIFI_DISABLED -> {
-                onResumeRefresh()
+                ScanTriggerResult.NO_PERMISSION,
+                ScanTriggerResult.LOCATION_OFF,
+                ScanTriggerResult.WIFI_DISABLED -> {
+                    onResumeRefresh()
+                }
             }
         }
     }
@@ -183,7 +196,8 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update {
                 it.copy(
                     isTestingLatency = true,
-                    latencyProgress = LatencyTestProgress("Menyiapkan tes…", 0, totalSteps)
+                    latencyProgress = LatencyTestProgress("Menyiapkan tes…", 0, totalSteps),
+                    latencyGatewayIp = gatewayIp
                 )
             }
             try {
@@ -194,7 +208,8 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                     it.copy(
                         isTestingLatency = false,
                         latencyProgress = null,
-                        latencyResult = result
+                        latencyResult = result,
+                        latencyGatewayIp = gatewayIp
                     )
                 }
             } catch (_: CancellationException) {
@@ -336,6 +351,9 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
         val current = _uiState.value
         val connected = current.connected ?: return
         val cleanLabel = label.trim().ifBlank { "Titik ${current.walkTestPoints.size + 1}" }
+        val freshPing = current.latencyResult?.gatewayPingMs
+            ?.takeIf { current.latencyGatewayIp == connected.gatewayIp }
+        val stalePing = current.latencyResult != null && freshPing == null
         val point = WalkTestPoint(
             id = UUID.randomUUID().toString(),
             label = cleanLabel,
@@ -343,12 +361,21 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
             rssiDbm = connected.rssiDbm,
             channel = connected.channel,
             band = connected.band,
-            gatewayPingMs = current.latencyResult?.gatewayPingMs,
+            gatewayPingMs = freshPing,
             timestampMillis = System.currentTimeMillis()
         )
         val updated = current.walkTestPoints + point
         walkTestStore.save(updated)
-        _uiState.update { it.copy(walkTestPoints = updated, actionMessage = null) }
+        _uiState.update {
+            it.copy(
+                walkTestPoints = updated,
+                actionMessage = if (stalePing) {
+                    "Ping router berasal dari jaringan lain, jadi tidak disertakan. Jalankan Tes Koneksi lagi bila ingin mencatat ping untuk titik ini."
+                } else {
+                    null
+                }
+            )
+        }
     }
 
     fun removeWalkTestPoint(id: String) {
@@ -366,7 +393,20 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(actionMessage = null) }
     }
 
+    /** Surfaces a one-off message (for example, a failed system intent). */
+    fun notifyAction(message: String) {
+        _uiState.update { it.copy(actionMessage = message) }
+    }
+
     private fun applySnapshot(snapshot: WifiSnapshot) {
+        if (snapshot.sequence > 0L && snapshot.sequence <= lastAppliedSequence) {
+            // A delayed emit from the broadcast flow must never overwrite a
+            // fresher snapshot produced by onResumeRefresh / pull-to-refresh.
+            return
+        }
+        if (snapshot.sequence > 0L) {
+            lastAppliedSequence = snapshot.sequence
+        }
         val previous = _uiState.value
         val networkChanged = connectionSignature(previous.connected) !=
             connectionSignature(snapshot.connected)
@@ -429,6 +469,7 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                 isTestingLatency = if (networkChanged) false else state.isTestingLatency,
                 latencyProgress = if (networkChanged) null else state.latencyProgress,
                 latencyResult = if (networkChanged) null else state.latencyResult,
+                latencyGatewayIp = if (networkChanged) null else state.latencyGatewayIp,
                 signalHistory = history
             )
         }

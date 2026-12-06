@@ -23,15 +23,21 @@ import com.airwave.wifianalyzer.domain.ChannelUtils
 import com.airwave.wifianalyzer.domain.model.ConnectedWifiInfo
 import com.airwave.wifianalyzer.domain.model.LocationPermissionLevel
 import com.airwave.wifianalyzer.domain.model.ScannedWifiAp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.net.Inet4Address
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
 
 enum class ScanTriggerResult {
     STARTED,
@@ -49,7 +55,12 @@ data class WifiSnapshot(
     val scanResults: List<ScannedWifiAp>,
     val lastScanUpdatedMillis: Long?,
     val isThrottled: Boolean,
-    val isScanning: Boolean
+    val isScanning: Boolean,
+    /**
+     * Monotonic id assigned by the repository. The ViewModel uses it to drop
+     * stale snapshots that arrive after a newer one.
+     */
+    val sequence: Long = 0L
 )
 
 private data class ScanRead(
@@ -73,6 +84,22 @@ class WifiRepository(private val context: Context) {
 
     @Volatile
     private var scanInProgress: Boolean = false
+
+    @Volatile
+    private var scanStartedElapsedMillis: Long = 0L
+
+    private val snapshotSequence = AtomicLong(0L)
+
+    private fun isScanningNow(): Boolean {
+        if (!scanInProgress) return false
+        val started = scanStartedElapsedMillis
+        if (started > 0L && SystemClock.elapsedRealtime() - started > SCAN_TIMEOUT_MS) {
+            scanInProgress = false
+            scanStartedElapsedMillis = 0L
+            return false
+        }
+        return true
+    }
 
     fun locationPermissionLevel(): LocationPermissionLevel {
         val fineGranted = ContextCompat.checkSelfPermission(
@@ -104,24 +131,26 @@ class WifiRepository(private val context: Context) {
         var cachedScanResults: List<ScannedWifiAp> = emptyList()
         var cachedScanTimestamp: Long? = null
         var pendingEmit: Job? = null
+        val emitMutex = Mutex()
 
-        fun emitCurrent(readScan: Boolean = false) {
+        suspend fun emitCurrent(readScan: Boolean = false) = emitMutex.withLock {
             if (readScan) {
-                val scan = readScanResults()
+                val scan = withContext(Dispatchers.IO) { readScanResults() }
                 cachedScanResults = scan.aps
                 if (scan.updatedMillis != null) {
                     cachedScanTimestamp = scan.updatedMillis
                 }
                 lastUpdatedMillis = cachedScanTimestamp
             }
-            trySend(
+            val snapshot = withContext(Dispatchers.IO) {
                 buildSnapshot(
                     scanResults = cachedScanResults,
                     lastUpdatedMillis = lastUpdatedMillis,
                     isThrottled = lastThrottled,
-                    isScanning = scanInProgress
+                    isScanning = isScanningNow()
                 )
-            )
+            }
+            trySend(snapshot)
         }
 
         fun scheduleEmit(delayMs: Long = 300L) {
@@ -141,16 +170,27 @@ class WifiRepository(private val context: Context) {
                             true
                         )
                         scanInProgress = false
+                        scanStartedElapsedMillis = 0L
                         if (updated) {
                             lastThrottled = false
                             pendingEmit?.cancel()
-                            emitCurrent(readScan = true)
+                            launch { emitCurrent(readScan = true) }
                         } else {
                             lastThrottled = true
-                            emitCurrent(readScan = false)
+                            launch { emitCurrent(readScan = false) }
                         }
                     }
-                    WifiManager.WIFI_STATE_CHANGED_ACTION,
+                    WifiManager.WIFI_STATE_CHANGED_ACTION -> {
+                        val wifiState = intent.getIntExtra(
+                            WifiManager.EXTRA_WIFI_STATE,
+                            WifiManager.WIFI_STATE_UNKNOWN
+                        )
+                        if (wifiState != WifiManager.WIFI_STATE_ENABLED) {
+                            scanInProgress = false
+                            scanStartedElapsedMillis = 0L
+                        }
+                        scheduleEmit()
+                    }
                     WifiManager.NETWORK_STATE_CHANGED_ACTION,
                     WifiManager.RSSI_CHANGED_ACTION,
                     LocationManager.PROVIDERS_CHANGED_ACTION -> {
@@ -175,6 +215,24 @@ class WifiRepository(private val context: Context) {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
+        // A lost SCAN_RESULTS_AVAILABLE broadcast must not leave the UI stuck on
+        // "scanning" forever. Clear the flag after a bounded timeout and emit a
+        // fresh snapshot so the button becomes usable again.
+        val scanWatchdog = launch {
+            while (isActive) {
+                delay(1_000L)
+                if (!scanInProgress) continue
+                val started = scanStartedElapsedMillis
+                if (started > 0L &&
+                    SystemClock.elapsedRealtime() - started > SCAN_TIMEOUT_MS
+                ) {
+                    scanInProgress = false
+                    scanStartedElapsedMillis = 0L
+                    emitCurrent(readScan = false)
+                }
+            }
+        }
+
         val wifiNetworkCallback = createWifiNetworkCallback(
             onWifiCapabilities = { info ->
                 latestCallbackWifiInfo = info
@@ -198,7 +256,7 @@ class WifiRepository(private val context: Context) {
         // Read the cached scan once at start, but keep its real timestamp instead of
         // pretending the results were produced "just now".
         if (locationPermissionLevel() == LocationPermissionLevel.FINE && isWifiEnabled()) {
-            val cached = readScanResults()
+            val cached = withContext(Dispatchers.IO) { readScanResults() }
             cachedScanResults = cached.aps
             cachedScanTimestamp = cached.updatedMillis
             lastUpdatedMillis = cachedScanTimestamp
@@ -207,21 +265,23 @@ class WifiRepository(private val context: Context) {
 
         awaitClose {
             pendingEmit?.cancel()
+            scanWatchdog.cancel()
             latestCallbackWifiInfo = null
             runCatching { context.unregisterReceiver(receiver) }
             runCatching { connectivityManager?.unregisterNetworkCallback(wifiNetworkCallback) }
         }
     }
 
-    fun getCurrentSnapshot(lastUpdatedMillis: Long?, isThrottled: Boolean): WifiSnapshot {
-        val scan = readScanResults()
-        return buildSnapshot(
-            scanResults = scan.aps,
-            lastUpdatedMillis = scan.updatedMillis ?: lastUpdatedMillis,
-            isThrottled = isThrottled,
-            isScanning = scanInProgress
-        )
-    }
+    suspend fun getCurrentSnapshot(lastUpdatedMillis: Long?, isThrottled: Boolean): WifiSnapshot =
+        withContext(Dispatchers.IO) {
+            val scan = readScanResults()
+            buildSnapshot(
+                scanResults = scan.aps,
+                lastUpdatedMillis = scan.updatedMillis ?: lastUpdatedMillis,
+                isThrottled = isThrottled,
+                isScanning = isScanningNow()
+            )
+        }
 
     @Suppress("DEPRECATION")
     fun triggerScan(): ScanTriggerResult {
@@ -245,10 +305,12 @@ class WifiRepository(private val context: Context) {
         val started = runCatching { wm.startScan() }.getOrDefault(false)
         return if (started) {
             recentScanTimestamps.addLast(now)
+            scanStartedElapsedMillis = SystemClock.elapsedRealtime()
             scanInProgress = true
             ScanTriggerResult.STARTED
         } else {
             scanInProgress = false
+            scanStartedElapsedMillis = 0L
             ScanTriggerResult.THROTTLED
         }
     }
@@ -335,7 +397,8 @@ class WifiRepository(private val context: Context) {
             scanResults = scannedAps,
             lastScanUpdatedMillis = lastUpdatedMillis,
             isThrottled = isThrottled,
-            isScanning = isScanning
+            isScanning = isScanning,
+            sequence = snapshotSequence.incrementAndGet()
         )
     }
 
@@ -585,5 +648,9 @@ class WifiRepository(private val context: Context) {
         if (ipInt == 0) return null
         val bytes = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(ipInt).array()
         return bytes.joinToString(".") { (it.toInt() and 0xFF).toString() }
+    }
+
+    private companion object {
+        const val SCAN_TIMEOUT_MS = 20_000L
     }
 }

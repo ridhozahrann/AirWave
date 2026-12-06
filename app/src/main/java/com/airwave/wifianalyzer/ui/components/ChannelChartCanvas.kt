@@ -23,6 +23,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -64,6 +66,9 @@ fun ChannelChartCanvas(
     val primaryColor = MaterialTheme.colorScheme.primary
     val goodColor = semantic.good
     val textMeasurer = rememberTextMeasurer()
+    val chartDescription = remember(band, networks, scores, connected, recommendedChannel) {
+        buildChartDescription(band, networks, scores, connected, recommendedChannel)
+    }
 
     val axisStyle = remember(labelColor) {
         TextStyle(
@@ -96,6 +101,7 @@ fun ChannelChartCanvas(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(205.dp)
+                    .semantics { contentDescription = chartDescription }
             ) {
                 val leftPad = 30.dp.toPx()
                 val rightPad = 10.dp.toPx()
@@ -275,6 +281,7 @@ fun ChannelChartCanvas(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(190.dp)
+                    .semantics { contentDescription = chartDescription }
             ) {
                 val leftPad = 30.dp.toPx()
                 val rightPad = 8.dp.toPx()
@@ -305,6 +312,15 @@ fun ChannelChartCanvas(
                 val itemCount = scores.size.coerceAtLeast(1)
                 val slotW = plotW / itemCount
                 val barW = (slotW * 0.52f).coerceIn(8.dp.toPx(), 24.dp.toPx())
+                // 5 GHz has 25+ channels and 6 GHz even more. On a phone-width
+                // canvas, labelling every bar makes the numbers unreadable, so
+                // thin them out while always keeping the recommended and
+                // connected channels visible.
+                val labelStep = if (scores.size > 12) {
+                    kotlin.math.ceil(scores.size / 8f).toInt().coerceAtLeast(1)
+                } else {
+                    1
+                }
 
                 scores.forEachIndexed { idx, score ->
                     val cx = leftPad + slotW * idx + slotW / 2f
@@ -323,33 +339,37 @@ fun ChannelChartCanvas(
                         cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
                     )
 
-                    val label = "${score.channel}"
-                    val style = if (score.isRecommended) highlightAxisStyle else axisStyle
-                    val measured = textMeasurer.measure(label, style)
-                    val labelTop = baseY + 4.dp.toPx()
+                    val showLabel = score.isRecommended || isCurrent ||
+                        idx % labelStep == 0 || idx == scores.lastIndex
+                    if (showLabel) {
+                        val label = "${score.channel}"
+                        val style = if (score.isRecommended) highlightAxisStyle else axisStyle
+                        val measured = textMeasurer.measure(label, style)
+                        val labelTop = baseY + 4.dp.toPx()
 
-                    if (score.isRecommended) {
-                        val pillW = (measured.size.width + 6.dp.toPx()).coerceAtLeast(18.dp.toPx())
-                        val pillH = measured.size.height + 2.dp.toPx()
-                        drawRoundRect(
-                            color = goodColor.copy(alpha = 0.14f),
-                            topLeft = Offset(cx - pillW / 2f, labelTop - 1.dp.toPx()),
-                            size = Size(pillW, pillH),
-                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                        )
-                    }
+                        if (score.isRecommended) {
+                            val pillW = (measured.size.width + 6.dp.toPx()).coerceAtLeast(18.dp.toPx())
+                            val pillH = measured.size.height + 2.dp.toPx()
+                            drawRoundRect(
+                                color = goodColor.copy(alpha = 0.14f),
+                                topLeft = Offset(cx - pillW / 2f, labelTop - 1.dp.toPx()),
+                                size = Size(pillW, pillH),
+                                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                            )
+                        }
 
-                    drawText(
-                        textLayoutResult = measured,
-                        topLeft = Offset(cx - measured.size.width / 2f, labelTop)
-                    )
-
-                    if (score.isDfs && band == WifiBand.BAND_5_GHZ) {
-                        val dfsMeasured = textMeasurer.measure("DFS", dfsMicroStyle)
                         drawText(
-                            textLayoutResult = dfsMeasured,
-                            topLeft = Offset(cx - dfsMeasured.size.width / 2f, labelTop + measured.size.height)
+                            textLayoutResult = measured,
+                            topLeft = Offset(cx - measured.size.width / 2f, labelTop)
                         )
+
+                        if (score.isDfs && band == WifiBand.BAND_5_GHZ) {
+                            val dfsMeasured = textMeasurer.measure("DFS", dfsMicroStyle)
+                            drawText(
+                                textLayoutResult = dfsMeasured,
+                                topLeft = Offset(cx - dfsMeasured.size.width / 2f, labelTop + measured.size.height)
+                            )
+                        }
                     }
                 }
             }
@@ -401,4 +421,24 @@ private fun LegendDot(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
+}
+
+private fun buildChartDescription(
+    band: WifiBand,
+    networks: List<ScannedWifiAp>,
+    scores: List<ChannelScore>,
+    connected: ConnectedWifiInfo?,
+    recommendedChannel: Int?
+): String {
+    val own = connected?.let { info ->
+        "Jaringan Anda di kanal ${info.channel} pada ${info.band.label} dengan ${info.rssiDbm} dBm."
+    } ?: "Tidak ada jaringan yang terhubung."
+    val recommendation = recommendedChannel?.let { channel ->
+        "Kanal yang direkomendasikan adalah $channel."
+    } ?: "Belum ada kanal rekomendasi."
+    val busiest = scores.maxByOrNull { it.congestionScore }?.let { score ->
+        "Kanal terpadat ${score.channel} dengan skor kepadatan ${score.congestionScore} persen."
+    }.orEmpty()
+    return "Grafik spektrum ${band.label}. $own $recommendation $busiest " +
+        "Terlihat ${networks.size} access point."
 }

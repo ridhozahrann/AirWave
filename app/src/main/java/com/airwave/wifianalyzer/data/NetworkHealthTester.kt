@@ -3,7 +3,9 @@ package com.airwave.wifianalyzer.data
 import com.airwave.wifianalyzer.domain.LatencyStatsCalculator
 import com.airwave.wifianalyzer.domain.model.LatencyProbeResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -105,11 +107,17 @@ class NetworkHealthTester {
 
     private suspend fun systemPingMs(host: String): Double? {
         var process: Process? = null
+        var destroyOnCancel: DisposableHandle? = null
         return try {
             currentCoroutineContext().ensureActive()
             process = ProcessBuilder("/system/bin/ping", "-c", "1", "-W", "1", host)
                 .redirectErrorStream(true)
                 .start()
+            // waitFor() is blocking; closing the process on cancellation keeps
+            // the "Batalkan" button responsive.
+            destroyOnCancel = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                runCatching { process?.destroyForcibly() }
+            }
             val output = process.inputStream.bufferedReader().use { it.readText() }
             val exitCode = process.waitFor()
             if (exitCode == 0) {
@@ -122,14 +130,21 @@ class NetworkHealthTester {
         } catch (_: Throwable) {
             null
         } finally {
+            destroyOnCancel?.dispose()
             runCatching { process?.destroyForcibly() }
         }
     }
 
     private suspend fun tcpConnectRttMs(host: String, port: Int, timeoutMs: Int): Double? {
         val socket = Socket()
+        var closeOnCancel: DisposableHandle? = null
         return try {
             currentCoroutineContext().ensureActive()
+            // Socket.connect is blocking and ignores coroutine cancellation;
+            // closing it from the cancellation handler unblocks the call.
+            closeOnCancel = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                runCatching { socket.close() }
+            }
             val startNs = System.nanoTime()
             socket.connect(InetSocketAddress(host, port), timeoutMs)
             val elapsedNs = System.nanoTime() - startNs
@@ -139,6 +154,7 @@ class NetworkHealthTester {
         } catch (_: Throwable) {
             null
         } finally {
+            closeOnCancel?.dispose()
             runCatching { socket.close() }
         }
     }

@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,7 +69,7 @@ fun AirWaveApp(
     onOpenLocationSettings: () -> Unit,
     onOpenWifiSettings: () -> Unit
 ) {
-    var currentTab by remember { mutableStateOf(AirWaveTab.STATUS) }
+    var currentTab by rememberSaveable { mutableStateOf(AirWaveTab.STATUS) }
     var activeExplanation by remember { mutableStateOf<PlainExplanation?>(null) }
     val semantic = LocalSemanticColors.current
 
@@ -205,6 +206,7 @@ fun AirWaveApp(
                 onDownloadUpdate = viewModel::downloadUpdate,
                 onOpenReleasePage = viewModel::openReleasePage,
                 onDismissActionMessage = viewModel::dismissActionMessage,
+                onRefresh = viewModel::refreshAll,
                 modifier = contentModifier
             )
             AirWaveTab.CHANNEL -> ChannelScreen(
@@ -223,6 +225,7 @@ fun AirWaveApp(
                 onAddPoint = viewModel::recordWalkTestPoint,
                 onRemovePoint = viewModel::removeWalkTestPoint,
                 onClear = viewModel::clearWalkTest,
+                onExportCsv = viewModel::exportCsv,
                 modifier = contentModifier
             )
             AirWaveTab.GLOSSARY -> GlossaryScreen(

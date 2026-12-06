@@ -101,8 +101,8 @@ On Windows PowerShell:
 `version.properties` is the source of truth for local builds:
 
 ```properties
-versionName=1.2.0
-versionCode=10200
+versionName=1.2.1
+versionCode=10201
 ```
 
 `versionCode` is derived from the semantic version as `major * 10000 + minor * 100 + patch`. A version can be overridden for a one-off build:
@@ -137,8 +137,8 @@ Two workflows live in `.github/workflows/`:
 3. Create and push the tag:
 
    ```bash
-   git tag -a v1.2.0 -m "Release v1.2.0"
-   git push origin v1.2.0
+   git tag -a v1.2.1 -m "Release v1.2.1"
+   git push origin v1.2.1
    ```
 
    Alternatively, open **Actions → Release APK → Run workflow** and enter the version without the `v` prefix.
