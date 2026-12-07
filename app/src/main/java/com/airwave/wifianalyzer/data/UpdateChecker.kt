@@ -7,7 +7,12 @@ import android.os.Build
 import androidx.core.content.FileProvider
 import com.airwave.wifianalyzer.domain.model.AppUpdateInfo
 import com.airwave.wifianalyzer.domain.model.UpdateCheckResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -117,15 +122,23 @@ class UpdateChecker(private val context: Context) {
         info: AppUpdateInfo,
         onProgress: (Int) -> Unit
     ): Uri = withContext(Dispatchers.IO) {
+        if (context.packageName.endsWith(".debug")) {
+            throw IllegalStateException(
+                "Build debug tidak bisa ditimpa pembaruan rilis resmi. Unduh dan pasang APK langsung dari halaman rilis."
+            )
+        }
         val expectedDigest = info.sha256?.trim()?.lowercase(Locale.ROOT)
             ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
             ?: throw IllegalStateException(
                 "Checksum SHA-256 tidak tersedia. Unduhan dibatalkan demi keamanan."
             )
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        dir.listFiles()
+            ?.filter { it.isFile && it.extension.equals("apk", ignoreCase = true) }
+            ?.forEach { runCatching { it.delete() } }
+
         val safeName = info.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val target = File(dir, "AirWave-$safeName.apk")
-        if (target.exists()) target.delete()
 
         val connection = (URL(info.apkUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -134,7 +147,10 @@ class UpdateChecker(private val context: Context) {
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "AirWave-Android")
         }
+        var cancelHandle: kotlinx.coroutines.DisposableHandle? = null
         try {
+            cancelHandle = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                ?.invokeOnCompletion { runCatching { connection.disconnect() } }
             if (connection.responseCode !in 200..299) {
                 throw IllegalStateException("Unduhan gagal (HTTP ${connection.responseCode}).")
             }
@@ -147,6 +163,7 @@ class UpdateChecker(private val context: Context) {
                     var read: Int
                     var lastPercent = -1
                     while (input.read(buffer).also { read = it } != -1) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         output.write(buffer, 0, read)
                         digest.update(buffer, 0, read)
                         copied += read
@@ -175,10 +192,14 @@ class UpdateChecker(private val context: Context) {
             }
 
             verifyApkSignature(target, info)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            runCatching { target.delete() }
+            throw ce
         } catch (e: Exception) {
             runCatching { target.delete() }
             throw e
         } finally {
+            cancelHandle?.dispose()
             connection.disconnect()
         }
 
@@ -302,8 +323,5 @@ class UpdateChecker(private val context: Context) {
             val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
             return major * 10_000 + minor * 100 + patch
         }
-
-        fun formatVersionLabel(versionCode: Int, versionName: String): String =
-            String.format(Locale.ROOT, "v%s (%d)", versionName, versionCode)
     }
 }

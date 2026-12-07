@@ -11,10 +11,12 @@ object LatencyStatsCalculator {
         gatewaySamplesMs: List<Double?>,
         internetSamplesMs: List<Double?>,
         dnsTarget: String,
-        timestampMillis: Long
+        timestampMillis: Long,
+        dnsLookupMs: Double? = null
     ): LatencyProbeResult {
         val gwSuccess = gatewaySamplesMs.filterNotNull()
         val gwAvg = gwSuccess.takeIf { it.isNotEmpty() }?.average()
+        val gwJitter = calculateJitter(gwSuccess)
         val gwLoss = lossPercent(gatewaySamplesMs.size, gwSuccess.size)
 
         val inetSuccess = internetSamplesMs.filterNotNull()
@@ -24,8 +26,9 @@ object LatencyStatsCalculator {
 
         val gwUnavailable = gatewaySamplesMs.isEmpty()
         val gwAllFailed = gatewaySamplesMs.isNotEmpty() && gwSuccess.isEmpty()
+        val gwBlockedProbes = gwAllFailed && inetAvg != null && inetLoss < 60
 
-        val (status, summary, advice) = diagnose(
+        val (status, summary, baseAdvice) = diagnose(
             gwUnavailable = gwUnavailable,
             gwAllFailed = gwAllFailed,
             gwAvg = gwAvg,
@@ -34,6 +37,17 @@ object LatencyStatsCalculator {
             inetJitter = inetJitter,
             inetLoss = inetLoss
         )
+
+        val detailAdvice = if (
+            dnsLookupMs != null &&
+            dnsLookupMs > LatencyThresholds.DNS_MODERATE_MAX_MS &&
+            inetAvg != null &&
+            status != SignalQuality.WEAK
+        ) {
+            "$baseAdvice Catatan: resolusi DNS agak lambat (${dnsLookupMs.roundToInt()} ms); coba pakai DNS 1.1.1.1 atau 9.9.9.9 di setelan router."
+        } else {
+            baseAdvice
+        }
 
         return LatencyProbeResult(
             gatewayPingMs = gwAvg,
@@ -44,8 +58,11 @@ object LatencyStatsCalculator {
             dnsTarget = dnsTarget,
             status = status,
             summary = summary,
-            detailAdvice = advice,
-            timestampMillis = timestampMillis
+            detailAdvice = detailAdvice,
+            timestampMillis = timestampMillis,
+            gatewayJitterMs = gwJitter,
+            gatewayBlockedProbes = gwBlockedProbes,
+            dnsLookupMs = dnsLookupMs
         )
     }
 
@@ -73,13 +90,39 @@ object LatencyStatsCalculator {
         inetLoss: Int
     ): Triple<SignalQuality, String, String> {
         // Some routers (and guest networks / AP isolation) silently drop ICMP ping and
-        // common TCP probe ports. If internet still works, do not blame the local Wi-Fi.
+        // common TCP probe ports. Evaluate internet health honestly without blaming local Wi-Fi.
         if (gwAllFailed) {
             if (inetAvg == null || inetLoss >= 60) {
                 return Triple(
                     SignalQuality.WEAK,
                     "Router tidak menjawab uji, dan koneksi internet juga terputus.",
                     "Pastikan HP masih terhubung ke Wi-Fi router ini, lalu coba restart router. Jika internet benar-benar mati, hubungi penyedia internet."
+                )
+            }
+            if (inetLoss >= 40) {
+                return Triple(
+                    SignalQuality.WEAK,
+                    "Router memblokir uji ping, dan koneksi internet banyak kehilangan paket.",
+                    "Banyak router memblokir ping sebagai pengamanan. Namun jalur internet luar kehilangan banyak paket—periksa modem atau hubungi ISP."
+                )
+            }
+            if (inetLoss > 0 ||
+                inetAvg > LatencyThresholds.INTERNET_MODERATE_MAX_MS ||
+                (inetJitter ?: 0.0) > LatencyThresholds.JITTER_MODERATE_MAX_MS
+            ) {
+                return Triple(
+                    SignalQuality.MODERATE,
+                    "Router memblokir uji ping, dan internet sedang melambat atau kurang stabil.",
+                    "Banyak router memblokir ping sebagai pengamanan. Namun respon internet luar sedang tinggi/tidak rata—kemungkinan jalur ISP sedang padat atau ada unduhan besar."
+                )
+            }
+            if (inetAvg > LatencyThresholds.INTERNET_GOOD_MAX_MS ||
+                (inetJitter ?: 0.0) > LatencyThresholds.JITTER_GOOD_MAX_MS
+            ) {
+                return Triple(
+                    SignalQuality.MODERATE,
+                    "Router tidak menjawab uji ping, respon internet cukup stabil.",
+                    "Banyak router memblokir ping/port tertentu sebagai pengamanan. Internet cukup aman untuk browsing dan streaming."
                 )
             }
             return Triple(
@@ -97,7 +140,7 @@ object LatencyStatsCalculator {
                 "Masalah ada di jaringan Wi-Fi lokal Anda, bukan di internet luar. Coba dekati router atau kurangi halangan tembok."
             )
         }
-        if (!gwUnavailable && gwAvg != null && (gwAvg > 30.0 || gwLoss > 0)) {
+        if (!gwUnavailable && gwAvg != null && (gwAvg > LatencyThresholds.GATEWAY_MODERATE_MAX_MS || gwLoss > 0)) {
             return Triple(
                 SignalQuality.MODERATE,
                 "Jalur Wi-Fi ke router agak tersendat (ping lokal tinggi/tidak rata).",
@@ -114,7 +157,10 @@ object LatencyStatsCalculator {
             )
         }
 
-        if (inetLoss > 0 || inetAvg > 90.0 || (inetJitter ?: 0.0) > 25.0) {
+        if (inetLoss > 0 ||
+            inetAvg > LatencyThresholds.INTERNET_MODERATE_MAX_MS ||
+            (inetJitter ?: 0.0) > LatencyThresholds.JITTER_MODERATE_MAX_MS
+        ) {
             return Triple(
                 SignalQuality.MODERATE,
                 "Wi-Fi ke router lancar, tapi internet sedang melambat atau kurang stabil.",
@@ -122,7 +168,9 @@ object LatencyStatsCalculator {
             )
         }
 
-        if (inetAvg > 55.0 || (inetJitter ?: 0.0) > 12.0) {
+        if (inetAvg > LatencyThresholds.INTERNET_GOOD_MAX_MS ||
+            (inetJitter ?: 0.0) > LatencyThresholds.JITTER_GOOD_MAX_MS
+        ) {
             return Triple(
                 SignalQuality.MODERATE,
                 "Wi-Fi ke router lancar, respon internet cukup stabil.",

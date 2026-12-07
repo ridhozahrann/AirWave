@@ -2,9 +2,12 @@ package com.airwave.wifianalyzer.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,8 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.airwave.wifianalyzer.domain.ChannelUtils
 import com.airwave.wifianalyzer.domain.model.WalkTestPoint
 import com.airwave.wifianalyzer.ui.AirWaveUiState
@@ -52,10 +56,25 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val RoomPresets = listOf(
+    "Dekat Router",
+    "Ruang Tamu",
+    "Kamar Utama",
+    "Kamar Belakang",
+    "Lantai 2",
+    "Teras"
+)
+
+private enum class WalkSortMode {
+    RSSI,
+    TIME
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WalkTestScreen(
     state: AirWaveUiState,
-    onAddPoint: (String) -> Unit,
+    onAddPoint: (String, Boolean) -> Unit,
     onRemovePoint: (String) -> Unit,
     onClear: () -> Unit,
     onExportCsv: () -> Unit,
@@ -64,6 +83,18 @@ fun WalkTestScreen(
     val points = state.walkTestPoints
     var label by rememberSaveable { mutableStateOf("") }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var selectedSsidFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var sortMode by rememberSaveable { mutableStateOf(WalkSortMode.RSSI) }
+
+    val uniqueSsids = remember(points) { points.map { it.ssid }.distinct() }
+    val activeFilter = selectedSsidFilter?.takeIf { it in uniqueSsids }
+    val filteredPoints = remember(points, activeFilter, sortMode) {
+        val base = if (activeFilter == null) points else points.filter { it.ssid == activeFilter }
+        when (sortMode) {
+            WalkSortMode.RSSI -> base.sortedByDescending { it.rssiDbm }
+            WalkSortMode.TIME -> base.sortedByDescending { it.timestampMillis }
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -78,7 +109,7 @@ fun WalkTestScreen(
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Text(
-                    text = "Jalan pelan-pelan ke tiap ruangan, beri nama titiknya, lalu tekan Catat. Bandingkan titik terkuat dan terlemah untuk mencari posisi router yang lebih baik.",
+                    text = "Jalan pelan-pelan ke tiap ruangan, pilih atau tulis nama titiknya, lalu tekan Catat. Bandingkan titik terkuat dan terlemah untuk mencari posisi router yang lebih baik.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -95,7 +126,7 @@ fun WalkTestScreen(
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = "Sambungkan HP ke Wi-Fi terlebih dahulu, lalu kembali ke tab ini untuk mencatat titik walk-test.",
+                        text = "Sambungkan HP ke Wi-Fi terlebih dahulu untuk mencatat titik baru. Data yang sudah tersimpan di bawah tetap bisa diekspor atau dihapus.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -111,10 +142,41 @@ fun WalkTestScreen(
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
-                            text = "Saat ini: ${connected.ssid} · ${connected.rssiDbm} dBm",
+                            text = "Saat ini: ${connected.ssid} · ${connected.rssiDbm} dBm (${connected.band.label})",
                             style = MaterialTheme.typography.bodySmall.monoTabular(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            RoomPresets.forEach { preset ->
+                                val isChosen = label.equals(preset, ignoreCase = true)
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { label = preset },
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (isChosen) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    }
+                                ) {
+                                    Text(
+                                        text = preset,
+                                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.2.sp),
+                                        color = if (isChosen) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedTextField(
                             value = label,
@@ -124,29 +186,31 @@ fun WalkTestScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Button(
                                 onClick = {
-                                    onAddPoint(label)
+                                    onAddPoint(label, false)
                                     label = ""
                                 },
-                                shape = RoundedCornerShape(8.dp)
+                                enabled = !state.isRecordingWalkPoint,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Text("Catat Titik")
                             }
-                            if (points.isNotEmpty()) {
-                                OutlinedButton(
-                                    onClick = onExportCsv,
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text("Ekspor CSV")
-                                }
-                                OutlinedButton(
-                                    onClick = { showClearConfirm = true },
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text("Hapus Semua")
-                                }
+                            OutlinedButton(
+                                onClick = {
+                                    onAddPoint(label, true)
+                                    label = ""
+                                },
+                                enabled = !state.isRecordingWalkPoint && !connected.gatewayIp.isNullOrBlank(),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (state.isRecordingWalkPoint) "Menguji…" else "Catat + Ping")
                             }
                         }
                     }
@@ -155,9 +219,10 @@ fun WalkTestScreen(
         }
 
         if (points.isNotEmpty()) {
-            val strongest = points.maxByOrNull { it.rssiDbm }
-            val weakest = points.minByOrNull { it.rssiDbm }
-            val average = points.map { it.rssiDbm }.average()
+            val summarySource = if (filteredPoints.isNotEmpty()) filteredPoints else points
+            val strongest = summarySource.maxByOrNull { it.rssiDbm }
+            val weakest = summarySource.minByOrNull { it.rssiDbm }
+            val average = summarySource.map { it.rssiDbm }.average()
 
             item {
                 SectionEyebrow(text = "Ringkasan")
@@ -172,30 +237,129 @@ fun WalkTestScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        SummaryCell("Titik", points.size.toString())
                         SummaryCell(
-                            "Terkuat",
-                            strongest?.let { "${it.rssiDbm}" } ?: "—",
-                            subtitle = strongest?.label
+                            label = "Titik",
+                            value = summarySource.size.toString(),
+                            modifier = Modifier.weight(1f)
                         )
                         SummaryCell(
-                            "Terlemah",
-                            weakest?.let { "${it.rssiDbm}" } ?: "—",
-                            subtitle = weakest?.label
+                            label = "Terkuat",
+                            value = strongest?.let { "${it.rssiDbm}" } ?: "—",
+                            subtitle = strongest?.label,
+                            modifier = Modifier.weight(1f)
                         )
                         SummaryCell(
-                            "Rata-rata",
-                            String.format(Locale.ROOT, "%.0f", average),
-                            subtitle = "dBm"
+                            label = "Terlemah",
+                            value = weakest?.let { "${it.rssiDbm}" } ?: "—",
+                            subtitle = weakest?.label,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SummaryCell(
+                            label = "Rata-rata",
+                            value = String.format(Locale.ROOT, "%.0f", average),
+                            subtitle = "dBm",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            if (strongest != null && weakest != null && summarySource.size >= 2) {
+                val dropDb = strongest.rssiDbm - weakest.rssiDbm
+                val needsBoost = weakest.rssiDbm < -75 || dropDb >= 20
+                item {
+                    val semantic = LocalSemanticColors.current
+                    val accent = if (needsBoost) semantic.moderate else semantic.good
+                    LeftAccentStrip(accentColor = accent) {
+                        Text(
+                            text = if (needsBoost) {
+                                "Area '${weakest.label}' Perlu Penguatan Sinyal"
+                            } else {
+                                "Jangkauan Wi-Fi Cukup Merata"
+                            },
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = accent
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = if (needsBoost) {
+                                "Selisih sinyal dari '${strongest.label}' (${strongest.rssiDbm} dBm) ke '${weakest.label}' (${weakest.rssiDbm} dBm) mencapai $dropDb dB. Pertimbangkan menggeser router ke tengah atau memasang repeater/mesh di dekat area tersebut."
+                            } else {
+                                "Selisih titik terkuat dan terlemah hanya $dropDb dB (${weakest.rssiDbm} dBm di '${weakest.label}'). Posisi router saat ini sudah menjangkau area uji dengan baik."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
             }
 
             item {
-                SectionEyebrow(text = "Titik Tercatat (${points.size})")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SectionEyebrow(text = "Titik Tercatat (${filteredPoints.size})")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = onExportCsv,
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("Ekspor CSV", style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = { showClearConfirm = true },
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("Hapus", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (uniqueSsids.size > 1) {
+                                WalkChip(
+                                    label = "Semua SSID",
+                                    selected = activeFilter == null,
+                                    onClick = { selectedSsidFilter = null }
+                                )
+                                uniqueSsids.forEach { ssid ->
+                                    WalkChip(
+                                        label = ssid,
+                                        selected = activeFilter == ssid,
+                                        onClick = { selectedSsidFilter = ssid }
+                                    )
+                                }
+                            }
+                        }
+                        WalkChip(
+                            label = if (sortMode == WalkSortMode.RSSI) "Urut: Sinyal" else "Urut: Waktu",
+                            selected = false,
+                            onClick = {
+                                sortMode = if (sortMode == WalkSortMode.RSSI) {
+                                    WalkSortMode.TIME
+                                } else {
+                                    WalkSortMode.RSSI
+                                }
+                            }
+                        )
+                    }
+                }
             }
 
             item {
@@ -206,9 +370,9 @@ fun WalkTestScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Column {
-                        points.sortedByDescending { it.rssiDbm }.forEachIndexed { idx, point ->
+                        filteredPoints.forEachIndexed { idx, point ->
                             WalkPointRow(point = point, onRemove = { onRemovePoint(point.id) })
-                            if (idx < points.lastIndex) {
+                            if (idx < filteredPoints.lastIndex) {
                                 HorizontalDivider(
                                     thickness = 1.dp,
                                     color = MaterialTheme.colorScheme.outlineVariant
@@ -227,7 +391,7 @@ fun WalkTestScreen(
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = "Contoh alur: catat 'Dekat Router', lalu 'Kamar Tengah', lalu 'Kamar Belakang'. Titik dengan dBm paling rendah adalah area yang perlu repeater atau perpindahan router.",
+                        text = "Contoh alur: catat 'Dekat Router', lalu 'Ruang Tamu', lalu 'Kamar Belakang'. Titik dengan dBm paling rendah adalah area yang perlu repeater atau perpindahan router.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -265,12 +429,44 @@ fun WalkTestScreen(
 }
 
 @Composable
+private fun WalkChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(6.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        )
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.2.sp),
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+        )
+    }
+}
+
+@Composable
 private fun SummaryCell(
     label: String,
     value: String,
+    modifier: Modifier = Modifier,
     subtitle: String? = null
 ) {
-    Column(horizontalAlignment = Alignment.Start) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.Start
+    ) {
         Text(
             text = label.uppercase(Locale.ROOT),
             style = MaterialTheme.typography.labelSmall,
@@ -303,6 +499,10 @@ private fun WalkPointRow(
     val time = remember(point.timestampMillis) {
         SimpleDateFormat("HH:mm", Locale.ROOT).format(Date(point.timestampMillis))
     }
+    val chLabel = if (point.channel > 0) "Ch ${point.channel}" else "Ch —"
+    val pingSuffix = point.gatewayPingMs?.let {
+        " · ${String.format(Locale.ROOT, "%.1f", it)} ms"
+    }.orEmpty()
 
     Row(
         modifier = Modifier
@@ -311,15 +511,32 @@ private fun WalkPointRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = point.label,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = point.label,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (point.rssiDbm < -75) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = semantic.weakContainer
+                    ) {
+                        Text(
+                            text = "Lemah",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            color = semantic.weak,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "${point.ssid} · Ch ${point.channel} · $time",
+                text = "${point.ssid} · ${point.band.label} · $chLabel$pingSuffix · $time",
                 style = MaterialTheme.typography.bodySmall.monoTabular(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

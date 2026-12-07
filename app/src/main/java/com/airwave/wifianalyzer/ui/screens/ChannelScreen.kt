@@ -1,5 +1,6 @@
 package com.airwave.wifianalyzer.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -7,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,15 +22,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,10 +74,23 @@ import com.airwave.wifianalyzer.ui.components.LocationPermissionCard
 import com.airwave.wifianalyzer.ui.components.LocationServiceOffBanner
 import com.airwave.wifianalyzer.ui.components.PreciseLocationCard
 import com.airwave.wifianalyzer.ui.components.SectionEyebrow
+import com.airwave.wifianalyzer.ui.components.WifiDisabledCard
 import com.airwave.wifianalyzer.ui.theme.LocalSemanticColors
 import com.airwave.wifianalyzer.ui.theme.monoTabular
 import com.airwave.wifianalyzer.ui.theme.tabular
 
+private enum class NearbyFilter {
+    ALL,
+    ACTIVE_CHANNEL,
+    STRONG_SIGNAL
+}
+
+private enum class NearbySort {
+    RSSI_DESC,
+    CHANNEL_ASC
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChannelScreen(
     state: AirWaveUiState,
@@ -73,144 +101,346 @@ fun ChannelScreen(
     onRequestPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenLocationSettings: () -> Unit,
+    onOpenWifiSettings: () -> Unit,
+    onCopyText: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val analysis = state.selectedBandAnalysis
     val connectedChannel = state.connected?.takeIf { it.band == state.selectedBand }?.channel
+    var selectedChannel by rememberSaveable(state.selectedBand) { mutableStateOf<Int?>(null) }
+    var highlightedBssid by rememberSaveable(state.selectedBand) { mutableStateOf<String?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var nearbyFilter by rememberSaveable { mutableStateOf(NearbyFilter.ALL) }
+    var nearbySort by rememberSaveable { mutableStateOf(NearbySort.RSSI_DESC) }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    val count24 = remember(state.scanResults) { state.scanResults.count { it.band == WifiBand.BAND_24_GHZ } }
+    val count5 = remember(state.scanResults) { state.scanResults.count { it.band == WifiBand.BAND_5_GHZ } }
+    val count6 = remember(state.scanResults) { state.scanResults.count { it.band == WifiBand.BAND_6_GHZ } }
+    val show6GhzTab = state.is6GhzHardwareSupported ||
+        !state.settings.hideUnsupported6Ghz ||
+        count6 > 0 ||
+        state.selectedBand == WifiBand.BAND_6_GHZ
+
+    val filteredAps = remember(
+        analysis.networksInBand,
+        searchQuery,
+        nearbyFilter,
+        nearbySort,
+        connectedChannel
     ) {
-        when (state.locationPermissionLevel) {
-            LocationPermissionLevel.NONE -> {
-                item {
-                    LocationPermissionCard(
-                        onRequestPermission = onRequestPermission,
-                        onOpenAppSettings = onOpenAppSettings
+        val query = searchQuery.trim()
+        analysis.networksInBand
+            .asSequence()
+            .filter { ap ->
+                if (query.isBlank()) {
+                    true
+                } else {
+                    val vendor = OuiLookup.vendorFor(ap.bssid).orEmpty()
+                    ap.ssid.contains(query, ignoreCase = true) ||
+                        vendor.contains(query, ignoreCase = true) ||
+                        ap.channel.toString() == query
+                }
+            }
+            .filter { ap ->
+                when (nearbyFilter) {
+                    NearbyFilter.ALL -> true
+                    NearbyFilter.ACTIVE_CHANNEL -> connectedChannel == null || ap.channel == connectedChannel
+                    NearbyFilter.STRONG_SIGNAL -> ap.rssiDbm > -70
+                }
+            }
+            .let { seq ->
+                when (nearbySort) {
+                    NearbySort.RSSI_DESC -> seq.sortedByDescending { it.rssiDbm }
+                    NearbySort.CHANNEL_ASC -> seq.sortedWith(
+                        compareBy<ScannedWifiAp> { it.channel }.thenByDescending { it.rssiDbm }
                     )
                 }
-                return@LazyColumn
             }
-            LocationPermissionLevel.COARSE_ONLY -> {
-                item {
-                    PreciseLocationCard(
-                        onRequestPermission = onRequestPermission,
-                        onOpenAppSettings = onOpenAppSettings
-                    )
-                }
-                return@LazyColumn
-            }
-            LocationPermissionLevel.FINE -> Unit
-        }
+            .toList()
+    }
 
-        if (!state.isLocationEnabled) {
-            item {
-                LocationServiceOffBanner(onOpenLocationSettings = onOpenLocationSettings)
-            }
-        }
-
-        // Clean monochrome band switcher + inline scan status
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val count24 = state.scanResults.count { it.band == WifiBand.BAND_24_GHZ }
-                val count5 = state.scanResults.count { it.band == WifiBand.BAND_5_GHZ }
-                val count6 = state.scanResults.count { it.band == WifiBand.BAND_6_GHZ }
-                BandSwitcherBar(
-                    selectedBand = state.selectedBand,
-                    count24 = count24,
-                    count5 = count5,
-                    count6 = count6,
-                    onSelectBand = onSelectBand
-                )
-                ScanStatusLine(
-                    lastUpdatedText = state.lastUpdatedLabel,
-                    isThrottled = state.isThrottled,
-                    isScanning = state.isScanning,
-                    throttleNotice = state.throttleMessage,
-                    onRefresh = onRefreshScan,
-                    onExport = onExportCsv
-                )
-            }
-        }
-
-        // Editorial recommendation strip
-        item {
-            RecommendationStrip(
-                analysis = analysis,
-                onExplain = {
-                    onExplain(PlainLanguageAdvisor.explainChannelRecommendation(analysis))
-                }
-            )
-        }
-
-        analysis.roamingSuggestion?.let { suggestion ->
-            item {
-                RoamingStrip(
-                    suggestion = suggestion,
-                    onClick = { onExplain(PlainLanguageAdvisor.explainRoaming(suggestion)) }
-                )
-            }
-        }
-
-        // Conditional configuration warnings
-        if (analysis.warnings.isNotEmpty()) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    analysis.warnings.forEach { warning ->
-                        WarningStrip(warning = warning)
-                    }
-                }
-            }
-        }
-
-        // RF Spectrum Canvas block
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionEyebrow(
-                    text = when (state.selectedBand) {
-                        WifiBand.BAND_24_GHZ -> "Spektrum & Overlap 2.4 GHz"
-                        WifiBand.BAND_5_GHZ -> "Kepadatan Channel 5 GHz"
-                        WifiBand.BAND_6_GHZ -> "Kepadatan Channel 6 GHz"
-                        WifiBand.UNKNOWN -> "Kepadatan Channel"
-                    }
-                )
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Box(modifier = Modifier.padding(14.dp)) {
-                        ChannelChartCanvas(
-                            band = state.selectedBand,
-                            networks = analysis.networksInBand,
-                            scores = analysis.scores,
-                            connected = state.connected,
-                            recommendedChannel = analysis.recommendedChannel
+    PullToRefreshBox(
+        isRefreshing = state.isScanning,
+        onRefresh = onRefreshScan,
+        modifier = modifier.fillMaxSize()
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp)
+        ) {
+            when (state.locationPermissionLevel) {
+                LocationPermissionLevel.NONE -> {
+                    item(key = "perm_none") {
+                        LocationPermissionCard(
+                            onRequestPermission = onRequestPermission,
+                            onOpenAppSettings = onOpenAppSettings
                         )
                     }
+                    return@LazyColumn
+                }
+                LocationPermissionLevel.COARSE_ONLY -> {
+                    item(key = "perm_coarse") {
+                        PreciseLocationCard(
+                            onRequestPermission = onRequestPermission,
+                            onOpenAppSettings = onOpenAppSettings
+                        )
+                    }
+                    return@LazyColumn
+                }
+                LocationPermissionLevel.FINE -> Unit
+            }
+
+            if (!state.isLocationEnabled) {
+                item(key = "loc_off") {
+                    LocationServiceOffBanner(onOpenLocationSettings = onOpenLocationSettings)
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
             }
-        }
 
-        // Unified channel comparison strip
-        item {
-            ChannelComparisonStrip(
-                band = state.selectedBand,
-                scores = analysis.scores,
-                connectedChannel = connectedChannel
-            )
-        }
+            if (!state.isWifiEnabled) {
+                item(key = "wifi_off") {
+                    WifiDisabledCard(onOpenWifiSettings = onOpenWifiSettings)
+                }
+                return@LazyColumn
+            }
 
-        // Unified flat nearby AP list
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionEyebrow(
-                    text = "Jaringan Sekitar · ${state.selectedBand.label} (${analysis.networksInBand.size})"
+            item(key = "band_and_scan") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BandSwitcherBar(
+                        selectedBand = state.selectedBand,
+                        count24 = count24,
+                        count5 = count5,
+                        count6 = count6,
+                        show6GhzTab = show6GhzTab,
+                        onSelectBand = onSelectBand
+                    )
+                    ScanStatusLine(
+                        lastUpdatedText = state.lastUpdatedLabel,
+                        isThrottled = state.isThrottled,
+                        isScanning = state.isScanning,
+                        throttleNotice = state.throttleMessage,
+                        onRefresh = onRefreshScan,
+                        onExport = onExportCsv
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            if (state.selectedBand == WifiBand.BAND_6_GHZ && !state.is6GhzHardwareSupported) {
+                item(key = "6ghz_unsupported") {
+                    LeftAccentStrip(accentColor = LocalSemanticColors.current.moderate) {
+                        Text(
+                            text = "Pita 6 GHz Tidak Didukung Perangkat Keras",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "Chip Wi-Fi pada HP ini tidak mendukung pita 6 GHz (Wi-Fi 6E/7), sehingga daftar jaringan 6 GHz tidak dapat dipindai.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+            }
+
+            item(key = "rec_strip") {
+                RecommendationStrip(
+                    analysis = analysis,
+                    onExplain = {
+                        onExplain(PlainLanguageAdvisor.explainChannelRecommendation(analysis))
+                    }
                 )
-                if (analysis.networksInBand.isEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            analysis.roamingSuggestion?.let { suggestion ->
+                item(key = "roaming") {
+                    RoamingStrip(
+                        suggestion = suggestion,
+                        onClick = { onExplain(PlainLanguageAdvisor.explainRoaming(suggestion)) }
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+            }
+
+            if (analysis.warnings.isNotEmpty()) {
+                item(key = "warnings") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        analysis.warnings.forEach { warning ->
+                            WarningStrip(warning = warning)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+            }
+
+            item(key = "chart_block") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionEyebrow(
+                        text = when (state.selectedBand) {
+                            WifiBand.BAND_24_GHZ -> "Spektrum & Overlap 2.4 GHz"
+                            WifiBand.BAND_5_GHZ -> "Kepadatan Channel 5 GHz"
+                            WifiBand.BAND_6_GHZ -> "Kepadatan Channel 6 GHz"
+                            WifiBand.UNKNOWN -> "Kepadatan Channel"
+                        }
+                    )
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            ChannelChartCanvas(
+                                band = state.selectedBand,
+                                networks = analysis.networksInBand,
+                                scores = analysis.scores,
+                                connected = state.connected,
+                                recommendedChannel = analysis.recommendedChannel,
+                                selectedChannel = selectedChannel,
+                                highlightedBssid = highlightedBssid,
+                                onSelectChannel = { selectedChannel = it }
+                            )
+
+                            selectedChannel?.let { ch ->
+                                val score = analysis.scores.firstOrNull { it.channel == ch }
+                                val directCount = analysis.networksInBand.count { it.channel == ch }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Channel $ch · Kepadatan ${score?.congestionScore ?: 0}%",
+                                            style = MaterialTheme.typography.titleSmall.monoTabular().copy(
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "${score?.overlappingApCount ?: 0} AP beririsan ($directCount tepat di Ch $ch)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    TextButton(onClick = { selectedChannel = null }) {
+                                        Text("Tutup")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            item(key = "comparison_strip") {
+                ChannelComparisonStrip(
+                    band = state.selectedBand,
+                    scores = analysis.scores,
+                    connectedChannel = connectedChannel
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            item(key = "ap_list_header") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionEyebrow(
+                        text = "Jaringan Sekitar · ${state.selectedBand.label} (${analysis.networksInBand.size})"
+                    )
+                    if (analysis.networksInBand.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it.take(32) },
+                            placeholder = { Text("Cari nama Wi-Fi, merek, atau channel…") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = AirWaveIcons.Search,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(
+                                            imageVector = AirWaveIcons.Close,
+                                            contentDescription = "Bersihkan pencarian",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FlowRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChipPill(
+                                    label = "Semua",
+                                    selected = nearbyFilter == NearbyFilter.ALL,
+                                    onClick = { nearbyFilter = NearbyFilter.ALL }
+                                )
+                                if (connectedChannel != null) {
+                                    FilterChipPill(
+                                        label = "Ch Aktif ($connectedChannel)",
+                                        selected = nearbyFilter == NearbyFilter.ACTIVE_CHANNEL,
+                                        onClick = {
+                                            nearbyFilter = if (nearbyFilter == NearbyFilter.ACTIVE_CHANNEL) {
+                                                NearbyFilter.ALL
+                                            } else {
+                                                NearbyFilter.ACTIVE_CHANNEL
+                                            }
+                                        }
+                                    )
+                                }
+                                FilterChipPill(
+                                    label = "Sinyal Kuat",
+                                    selected = nearbyFilter == NearbyFilter.STRONG_SIGNAL,
+                                    onClick = {
+                                        nearbyFilter = if (nearbyFilter == NearbyFilter.STRONG_SIGNAL) {
+                                            NearbyFilter.ALL
+                                        } else {
+                                            NearbyFilter.STRONG_SIGNAL
+                                        }
+                                    }
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            FilterChipPill(
+                                label = if (nearbySort == NearbySort.RSSI_DESC) "Urut: dBm" else "Urut: Ch",
+                                selected = false,
+                                onClick = {
+                                    nearbySort = if (nearbySort == NearbySort.RSSI_DESC) {
+                                        NearbySort.CHANNEL_ASC
+                                    } else {
+                                        NearbySort.RSSI_DESC
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            if (analysis.networksInBand.isEmpty()) {
+                item(key = "ap_empty") {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
@@ -224,28 +454,86 @@ fun ChannelScreen(
                             modifier = Modifier.padding(14.dp)
                         )
                     }
-                } else {
+                }
+            } else if (filteredAps.isEmpty()) {
+                item(key = "ap_no_match") {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
-                        Column {
-                            analysis.networksInBand.forEachIndexed { idx, ap ->
-                                NearbyApRow(ap = ap)
-                                if (idx < analysis.networksInBand.lastIndex) {
-                                    HorizontalDivider(
-                                        thickness = 1.dp,
-                                        color = MaterialTheme.colorScheme.outlineVariant
-                                    )
-                                }
-                            }
-                        }
+                        Text(
+                            text = "Tidak ada jaringan yang cocok dengan filter pencarian saat ini.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            } else {
+                itemsIndexed(
+                    items = filteredAps,
+                    key = { _, ap -> "${ap.bssid}_${ap.frequencyMhz}" }
+                ) { idx, ap ->
+                    val isExpanded = highlightedBssid != null &&
+                        highlightedBssid.equals(ap.bssid, ignoreCase = true)
+                    val isFirst = idx == 0
+                    val isLast = idx == filteredAps.lastIndex
+                    val shape = RoundedCornerShape(
+                        topStart = if (isFirst) 10.dp else 0.dp,
+                        topEnd = if (isFirst) 10.dp else 0.dp,
+                        bottomStart = if (isLast) 10.dp else 0.dp,
+                        bottomEnd = if (isLast) 10.dp else 0.dp
+                    )
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = shape,
+                        color = if (isExpanded) {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        NearbyApRow(
+                            ap = ap,
+                            isHighlighted = isExpanded,
+                            onToggleHighlight = {
+                                highlightedBssid = if (isExpanded) null else ap.bssid
+                            },
+                            onCopyBssid = { onCopyText("BSSID", ap.bssid) }
+                        )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FilterChipPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(6.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        )
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.2.sp),
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+        )
     }
 }
 
@@ -255,6 +543,7 @@ private fun BandSwitcherBar(
     count24: Int,
     count5: Int,
     count6: Int,
+    show6GhzTab: Boolean,
     onSelectBand: (WifiBand) -> Unit
 ) {
     Surface(
@@ -280,12 +569,14 @@ private fun BandSwitcherBar(
                 onClick = { onSelectBand(WifiBand.BAND_5_GHZ) },
                 modifier = Modifier.weight(1f)
             )
-            BandTabButton(
-                label = "6G ($count6)",
-                selected = selectedBand == WifiBand.BAND_6_GHZ,
-                onClick = { onSelectBand(WifiBand.BAND_6_GHZ) },
-                modifier = Modifier.weight(1f)
-            )
+            if (show6GhzTab) {
+                BandTabButton(
+                    label = "6G ($count6)",
+                    selected = selectedBand == WifiBand.BAND_6_GHZ,
+                    onClick = { onSelectBand(WifiBand.BAND_6_GHZ) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }
@@ -363,13 +654,23 @@ private fun ScanStatusLine(
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             ) {
-                Icon(
-                    imageVector = AirWaveIcons.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp)
-                )
+                if (isScanning) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(13.dp),
+                        strokeWidth = 1.6.dp
+                    )
+                } else {
+                    Icon(
+                        imageVector = AirWaveIcons.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
                 Spacer(modifier = Modifier.width(5.dp))
-                Text("Pindai", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    if (isScanning) "Memindai…" else "Pindai",
+                    style = MaterialTheme.typography.labelMedium
+                )
             }
         }
         if (isScanning || isThrottled || throttleNotice != null) {
@@ -427,7 +728,7 @@ private fun RecommendationStrip(
             Icon(
                 imageVector = AirWaveIcons.HelpCircle,
                 contentDescription = "Penjelasan Rekomendasi Channel",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                 modifier = Modifier.size(16.dp)
             )
         }
@@ -613,90 +914,130 @@ private fun ChannelComparisonStrip(
 }
 
 @Composable
-private fun NearbyApRow(ap: ScannedWifiAp) {
+private fun NearbyApRow(
+    ap: ScannedWifiAp,
+    isHighlighted: Boolean,
+    onToggleHighlight: () -> Unit,
+    onCopyBssid: () -> Unit
+) {
     val semantic = LocalSemanticColors.current
     val quality = ChannelUtils.rssiToQuality(ap.rssiDbm)
     val accent = semantic.colorFor(quality)
     val unlit = MaterialTheme.colorScheme.outlineVariant
     val vendor = OuiLookup.vendorFor(ap.bssid)
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+            .clickable(onClick = onToggleHighlight)
+            .padding(horizontal = 14.dp, vertical = 11.dp)
     ) {
         Row(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Micro 3-bar RF signal indicator
-            Canvas(modifier = Modifier.size(width = 14.dp, height = 14.dp)) {
-                val activeBars = when (quality) {
-                    SignalQuality.GOOD -> 3
-                    SignalQuality.MODERATE -> 2
-                    SignalQuality.WEAK -> 1
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Micro 3-bar RF signal indicator
+                Canvas(modifier = Modifier.size(width = 14.dp, height = 14.dp)) {
+                    val activeBars = when (quality) {
+                        SignalQuality.GOOD -> 3
+                        SignalQuality.MODERATE -> 2
+                        SignalQuality.WEAK -> 1
+                    }
+                    val barW = 3.dp.toPx()
+                    val gap = 2.dp.toPx()
+                    for (i in 0 until 3) {
+                        val h = size.height * ((i + 1) / 3f)
+                        drawRoundRect(
+                            color = if (i < activeBars) accent else unlit,
+                            topLeft = Offset(i * (barW + gap), size.height - h),
+                            size = Size(barW, h),
+                            cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+                        )
+                    }
                 }
-                val barW = 3.dp.toPx()
-                val gap = 2.dp.toPx()
-                for (i in 0 until 3) {
-                    val h = size.height * ((i + 1) / 3f)
-                    drawRoundRect(
-                        color = if (i < activeBars) accent else unlit,
-                        topLeft = Offset(i * (barW + gap), size.height - h),
-                        size = Size(barW, h),
-                        cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = ap.ssid,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (ap.isConnected) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = semantic.goodContainer
+                            ) {
+                                Text(
+                                    text = "ANDA",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                    color = semantic.good,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = buildString {
+                            append("Ch ${ap.channel} · ${ChannelUtils.channelWidthLabel(ap.channelWidthMhz)} · ${ap.securityType}")
+                            if (vendor != null) append(" · $vendor")
+                        },
+                        style = MaterialTheme.typography.bodySmall.monoTabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
             Spacer(modifier = Modifier.width(10.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = ap.ssid,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (ap.isConnected) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = semantic.goodContainer
-                        ) {
-                            Text(
-                                text = "ANDA",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                color = semantic.good,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = buildString {
-                        append("Ch ${ap.channel} · ${ChannelUtils.channelWidthLabel(ap.channelWidthMhz)} · ${ap.securityType}")
-                        if (vendor != null) append(" · $vendor")
-                    },
-                    style = MaterialTheme.typography.bodySmall.monoTabular(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                text = "${ap.rssiDbm} dBm",
+                style = MaterialTheme.typography.titleSmall.monoTabular().copy(fontWeight = FontWeight.Bold),
+                color = accent
+            )
         }
 
-        Spacer(modifier = Modifier.width(10.dp))
-
-        Text(
-            text = "${ap.rssiDbm} dBm",
-            style = MaterialTheme.typography.titleSmall.monoTabular().copy(fontWeight = FontWeight.Bold),
-            color = accent
-        )
+        AnimatedVisibility(visible = isHighlighted) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, start = 24.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "BSSID: ${ap.bssid} · ${ap.frequencyMhz} MHz",
+                    style = MaterialTheme.typography.bodySmall.monoTabular(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(
+                    onClick = onCopyBssid,
+                    shape = RoundedCornerShape(6.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = AirWaveIcons.Copy,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Salin BSSID", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
     }
 }

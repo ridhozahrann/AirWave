@@ -17,6 +17,7 @@ object ChannelUtils {
         frequencyMhz == 2484 -> 14
         frequencyMhz in 2412..2472 -> (frequencyMhz - 2412) / 5 + 1
         frequencyMhz in 5160..5885 -> (frequencyMhz - 5000) / 5
+        frequencyMhz == 5935 -> 2
         frequencyMhz in 5955..7115 -> (frequencyMhz - 5950) / 5
         else -> 0
     }
@@ -41,8 +42,15 @@ object ChannelUtils {
 
     fun isDfs5GhzChannel(channel: Int): Boolean = channel in 52..144
 
-    fun frequencyInBand(frequencyMhz: Int, band: WifiBand): Boolean =
-        frequencyToBand(frequencyMhz) == band
+    fun centerChannelFromFreq(
+        centerFreq0Mhz: Int,
+        primaryChannel: Int,
+        band: WifiBand
+    ): Float = if (band == WifiBand.BAND_24_GHZ && centerFreq0Mhz in 2412..2472) {
+        (centerFreq0Mhz - 2412) / 5f + 1f
+    } else {
+        primaryChannel.toFloat()
+    }
 
     fun channelWidthLabel(widthMhz: Int): String = when {
         widthMhz >= 320 -> "320 MHz"
@@ -66,6 +74,7 @@ object ChannelUtils {
         return when {
             hasSae && hasPskOrEap -> "WPA2/WPA3"
             hasSae -> "WPA3"
+            upper.contains("OWE") && !hasPskOrEap -> "OWE (Enhanced Open)"
             upper.contains("WPA2") || upper.contains("RSN") -> "WPA2"
             upper.contains("WPA") -> "WPA"
             upper.contains("WEP") -> "WEP"

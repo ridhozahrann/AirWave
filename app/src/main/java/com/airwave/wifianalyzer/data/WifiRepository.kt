@@ -78,6 +78,10 @@ class WifiRepository(private val context: Context) {
         context.applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
 
     private val recentScanTimestamps = ArrayDeque<Long>()
+    private val scanThrottleLock = Any()
+
+    @Volatile
+    private var throttledUntilElapsedMillis: Long = 0L
 
     @Volatile
     private var latestCallbackWifiInfo: WifiInfo? = null
@@ -101,6 +105,12 @@ class WifiRepository(private val context: Context) {
         return true
     }
 
+    private fun isCurrentlyThrottled(): Boolean {
+        val until = throttledUntilElapsedMillis
+        if (until <= 0L) return false
+        return SystemClock.elapsedRealtime() < until
+    }
+
     fun locationPermissionLevel(): LocationPermissionLevel {
         val fineGranted = ContextCompat.checkSelfPermission(
             context,
@@ -115,9 +125,6 @@ class WifiRepository(private val context: Context) {
         return if (coarseGranted) LocationPermissionLevel.COARSE_ONLY else LocationPermissionLevel.NONE
     }
 
-    fun hasLocationPermission(): Boolean =
-        locationPermissionLevel() == LocationPermissionLevel.FINE
-
     fun isLocationEnabled(): Boolean {
         val lm = locationManager ?: return false
         return LocationManagerCompat.isLocationEnabled(lm)
@@ -125,9 +132,27 @@ class WifiRepository(private val context: Context) {
 
     fun isWifiEnabled(): Boolean = wifiManager?.isWifiEnabled == true
 
+    fun is6GhzSupported(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            runCatching { wifiManager?.is6GHzBandSupported == true }.getOrDefault(false)
+
+    @Suppress("DEPRECATION")
+    @SuppressLint("MissingPermission")
+    fun activeWifiNetwork(): Network? {
+        val wm = wifiManager ?: return null
+        val cm = connectivityManager ?: return null
+        val wifiNetworks = collectWifiNetworks(cm)
+        val wifiInfo = selectPrimaryWifiInfo(wm, wifiNetworks)
+        return findMatchedWifiNetworkAndCaps(wifiNetworks, wifiInfo)?.first
+    }
+
+    suspend fun readConnectedOnly(): ConnectedWifiInfo? = withContext(Dispatchers.IO) {
+        if (!isWifiEnabled()) return@withContext null
+        readConnectedWifiInfo(locationPermissionLevel())
+    }
+
     fun observeWifiUpdates(): Flow<WifiSnapshot> = callbackFlow {
         var lastUpdatedMillis: Long? = null
-        var lastThrottled = false
         var cachedScanResults: List<ScannedWifiAp> = emptyList()
         var cachedScanTimestamp: Long? = null
         var pendingEmit: Job? = null
@@ -146,7 +171,7 @@ class WifiRepository(private val context: Context) {
                 buildSnapshot(
                     scanResults = cachedScanResults,
                     lastUpdatedMillis = lastUpdatedMillis,
-                    isThrottled = lastThrottled,
+                    isThrottled = isCurrentlyThrottled(),
                     isScanning = isScanningNow()
                 )
             }
@@ -172,11 +197,12 @@ class WifiRepository(private val context: Context) {
                         scanInProgress = false
                         scanStartedElapsedMillis = 0L
                         if (updated) {
-                            lastThrottled = false
+                            throttledUntilElapsedMillis = 0L
                             pendingEmit?.cancel()
                             launch { emitCurrent(readScan = true) }
                         } else {
-                            lastThrottled = true
+                            throttledUntilElapsedMillis =
+                                SystemClock.elapsedRealtime() + THROTTLE_BANNER_TTL_MS
                             launch { emitCurrent(readScan = false) }
                         }
                     }
@@ -278,7 +304,7 @@ class WifiRepository(private val context: Context) {
             buildSnapshot(
                 scanResults = scan.aps,
                 lastUpdatedMillis = scan.updatedMillis ?: lastUpdatedMillis,
-                isThrottled = isThrottled,
+                isThrottled = isCurrentlyThrottled() || (isThrottled && throttledUntilElapsedMillis > 0L),
                 isScanning = isScanningNow()
             )
         }
@@ -292,25 +318,32 @@ class WifiRepository(private val context: Context) {
         val wm = wifiManager ?: return ScanTriggerResult.WIFI_DISABLED
         if (!wm.isWifiEnabled) return ScanTriggerResult.WIFI_DISABLED
 
-        val now = System.currentTimeMillis()
-        while (recentScanTimestamps.isNotEmpty() && now - recentScanTimestamps.first() > 120_000L) {
-            recentScanTimestamps.removeFirst()
-        }
+        val nowElapsed = SystemClock.elapsedRealtime()
+        synchronized(scanThrottleLock) {
+            while (recentScanTimestamps.isNotEmpty() && nowElapsed - recentScanTimestamps.first() > 120_000L) {
+                recentScanTimestamps.removeFirst()
+            }
 
-        // Respect Android's 4 scans per 2 minutes foreground throttle
-        if (recentScanTimestamps.size >= 4) {
-            return ScanTriggerResult.THROTTLED
+            // Respect Android's 4 scans per 2 minutes foreground throttle
+            if (recentScanTimestamps.size >= 4) {
+                throttledUntilElapsedMillis = nowElapsed + THROTTLE_BANNER_TTL_MS
+                return ScanTriggerResult.THROTTLED
+            }
         }
 
         val started = runCatching { wm.startScan() }.getOrDefault(false)
         return if (started) {
-            recentScanTimestamps.addLast(now)
-            scanStartedElapsedMillis = SystemClock.elapsedRealtime()
+            synchronized(scanThrottleLock) {
+                recentScanTimestamps.addLast(nowElapsed)
+            }
+            throttledUntilElapsedMillis = 0L
+            scanStartedElapsedMillis = nowElapsed
             scanInProgress = true
             ScanTriggerResult.STARTED
         } else {
             scanInProgress = false
             scanStartedElapsedMillis = 0L
+            throttledUntilElapsedMillis = nowElapsed + THROTTLE_BANNER_TTL_MS
             ScanTriggerResult.THROTTLED
         }
     }
@@ -417,7 +450,7 @@ class WifiRepository(private val context: Context) {
             }
         }
 
-        if (connected.ssid.startsWith("Wi-Fi Terhubung") || networks.none { it.isConnected }) {
+        if (!connected.ssid.startsWith("Wi-Fi Terhubung") && networks.none { it.isConnected }) {
             val fallbackIndex = networks.indices
                 .filter { idx ->
                     val ap = networks[idx]
@@ -448,17 +481,8 @@ class WifiRepository(private val context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    @SuppressLint("MissingPermission")
-    private fun readConnectedWifiInfo(permissionLevel: LocationPermissionLevel): ConnectedWifiInfo? {
-        val wm = wifiManager ?: return null
-        val cm = connectivityManager
-
-        // Never borrow the default network blindly: when Wi-Fi has no internet, the
-        // default network may be cellular and its gateway belongs to the mobile carrier.
-        // Collect every Wi-Fi transport network, then pick the one that actually matches
-        // the current WifiInfo (a phone can briefly have more than one Wi-Fi network,
-        // e.g. Wi-Fi Direct or a local-only hotspot).
-        val wifiNetworks = cm?.allNetworks
+    private fun collectWifiNetworks(cm: ConnectivityManager?): List<Pair<Network, NetworkCapabilities>> =
+        cm?.allNetworks
             ?.mapNotNull { network ->
                 cm.getNetworkCapabilities(network)?.let { caps -> network to caps }
             }
@@ -467,6 +491,11 @@ class WifiRepository(private val context: Context) {
             }
             .orEmpty()
 
+    @Suppress("DEPRECATION")
+    private fun selectPrimaryWifiInfo(
+        wm: WifiManager,
+        wifiNetworks: List<Pair<Network, NetworkCapabilities>>
+    ): WifiInfo? {
         val legacyWifiInfo = wm.connectionInfo
         val callbackInfo = latestCallbackWifiInfo
         val capabilitiesInfos = wifiNetworks.mapNotNull { (_, caps) ->
@@ -479,29 +508,60 @@ class WifiRepository(private val context: Context) {
 
         // Legacy connectionInfo is the most authoritative identity source; fall back to
         // callback/capabilities info when Android redacts it without location access.
-        val wifiInfo: WifiInfo? = (listOf(legacyWifiInfo, callbackInfo) + capabilitiesInfos)
+        return (listOf(legacyWifiInfo, callbackInfo) + capabilitiesInfos)
             .firstOrNull { !isRedactedWifiInfo(it) }
             ?: legacyWifiInfo
             ?: capabilitiesInfos.firstOrNull()
+    }
 
-        if (wifiInfo == null) return null
-
-        val matchedNetwork = wifiNetworks.firstOrNull { (_, caps) ->
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                caps.transportInfo as? WifiInfo
-            } else {
-                null
+    @Suppress("DEPRECATION")
+    private fun findMatchedWifiNetworkAndCaps(
+        wifiNetworks: List<Pair<Network, NetworkCapabilities>>,
+        wifiInfo: WifiInfo?
+    ): Pair<Network, NetworkCapabilities>? {
+        if (wifiNetworks.isEmpty()) return null
+        val matched = if (wifiInfo != null) {
+            wifiNetworks.firstOrNull { (_, caps) ->
+                val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    caps.transportInfo as? WifiInfo
+                } else {
+                    null
+                }
+                info != null && (
+                    (wifiInfo.networkId != -1 && info.networkId == wifiInfo.networkId) ||
+                        (!isRedactedWifiInfo(info) &&
+                            !isRedactedWifiInfo(wifiInfo) &&
+                            info.ssid == wifiInfo.ssid &&
+                            info.bssid == wifiInfo.bssid)
+                    )
             }
-            info != null && (
-                (wifiInfo.networkId != -1 && info.networkId == wifiInfo.networkId) ||
-                    (info.ssid == wifiInfo.ssid && info.bssid == wifiInfo.bssid)
-                )
-        }?.first
-        val wifiNetwork = matchedNetwork
+        } else {
+            null
+        }
+
+        return matched
+            ?: wifiNetworks.firstOrNull { (_, caps) ->
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            }
             ?: wifiNetworks.firstOrNull { (_, caps) ->
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            }?.first
-            ?: wifiNetworks.firstOrNull()?.first
+            }
+            ?: wifiNetworks.firstOrNull()
+    }
+
+    @Suppress("DEPRECATION")
+    @SuppressLint("MissingPermission")
+    private fun readConnectedWifiInfo(permissionLevel: LocationPermissionLevel): ConnectedWifiInfo? {
+        val wm = wifiManager ?: return null
+        val cm = connectivityManager
+
+        val wifiNetworks = collectWifiNetworks(cm)
+        val wifiInfo = selectPrimaryWifiInfo(wm, wifiNetworks) ?: return null
+
+        val matchedPair = findMatchedWifiNetworkAndCaps(wifiNetworks, wifiInfo)
+        val wifiNetwork = matchedPair?.first
+        val wifiCaps = matchedPair?.second
         val isWifiTransport = wifiNetwork != null
 
         if (wifiInfo.networkId == -1 && !isWifiTransport) {
@@ -521,6 +581,22 @@ class WifiRepository(private val context: Context) {
 
         if (freq == 0 && rssi <= -100) return null
 
+        val txSpeed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            wifiInfo.txLinkSpeedMbps.takeIf { it > 0 }
+        } else {
+            null
+        }
+        val rxSpeed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            wifiInfo.rxLinkSpeedMbps.takeIf { it > 0 }
+        } else {
+            null
+        }
+        val wifiStandard = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            mapWifiStandard(wifiInfo.wifiStandard, band)
+        } else {
+            null
+        }
+
         val securityType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             mapWifiInfoSecurityType(wifiInfo.currentSecurityType)
         } else {
@@ -539,6 +615,13 @@ class WifiRepository(private val context: Context) {
             ?.address?.hostAddress
             ?: intToIp(dhcpInfo?.ipAddress ?: 0)
 
+        val dnsServers = linkProps?.dnsServers
+            ?.mapNotNull { it.hostAddress }
+            ?.distinct()
+            .orEmpty()
+        val hasCaptivePortal = wifiCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true
+        val hasValidatedInternet = wifiCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+
         return ConnectedWifiInfo(
             ssid = cleanSsid,
             bssid = bssid,
@@ -550,7 +633,13 @@ class WifiRepository(private val context: Context) {
             channelWidthMhz = null,
             securityType = securityType,
             gatewayIp = gatewayIp,
-            ipAddress = localIp
+            ipAddress = localIp,
+            txLinkSpeedMbps = txSpeed,
+            rxLinkSpeedMbps = rxSpeed,
+            wifiStandard = wifiStandard,
+            dnsServers = dnsServers,
+            hasCaptivePortal = hasCaptivePortal,
+            hasValidatedInternet = hasValidatedInternet
         )
     }
 
@@ -575,7 +664,8 @@ class WifiRepository(private val context: Context) {
                     band = band,
                     channelWidthMhz = mapChannelWidth(sr.channelWidth),
                     securityType = ChannelUtils.parseSecurityFromCapabilities(sr.capabilities ?: ""),
-                    isConnected = false
+                    isConnected = false,
+                    centerFreq0Mhz = sr.centerFreq0
                 )
             }
             .sortedByDescending { it.rssiDbm }
@@ -632,6 +722,30 @@ class WifiRepository(private val context: Context) {
         }
     }
 
+    private fun mapWifiStandard(standard: Int, band: com.airwave.wifianalyzer.domain.model.WifiBand): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            standard == ScanResult.WIFI_STANDARD_11BE
+        ) {
+            return "Wi-Fi 7"
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return when (standard) {
+                ScanResult.WIFI_STANDARD_LEGACY -> "Wi-Fi Legacy"
+                ScanResult.WIFI_STANDARD_11N -> "Wi-Fi 4"
+                ScanResult.WIFI_STANDARD_11AC -> "Wi-Fi 5"
+                ScanResult.WIFI_STANDARD_11AX -> {
+                    if (band == com.airwave.wifianalyzer.domain.model.WifiBand.BAND_6_GHZ) {
+                        "Wi-Fi 6E"
+                    } else {
+                        "Wi-Fi 6"
+                    }
+                }
+                else -> null
+            }
+        }
+        return null
+    }
+
     private fun mapWifiInfoSecurityType(code: Int): String = when (code) {
         WifiInfo.SECURITY_TYPE_OPEN -> "Open"
         WifiInfo.SECURITY_TYPE_WEP -> "WEP"
@@ -652,5 +766,6 @@ class WifiRepository(private val context: Context) {
 
     private companion object {
         const val SCAN_TIMEOUT_MS = 20_000L
+        const val THROTTLE_BANNER_TTL_MS = 20_000L
     }
 }

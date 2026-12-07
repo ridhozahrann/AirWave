@@ -6,6 +6,7 @@ import androidx.core.content.FileProvider
 import com.airwave.wifianalyzer.domain.OuiLookup
 import com.airwave.wifianalyzer.domain.model.ChannelAnalysisResult
 import com.airwave.wifianalyzer.domain.model.ConnectedWifiInfo
+import com.airwave.wifianalyzer.domain.model.LatencyProbeResult
 import com.airwave.wifianalyzer.domain.model.ScannedWifiAp
 import com.airwave.wifianalyzer.domain.model.WalkTestPoint
 import java.io.File
@@ -21,7 +22,8 @@ object ReportExporter {
         connected: ConnectedWifiInfo?,
         scanResults: List<ScannedWifiAp>,
         analysis: ChannelAnalysisResult,
-        walkTestPoints: List<WalkTestPoint>
+        walkTestPoints: List<WalkTestPoint>,
+        latencyResult: LatencyProbeResult? = null
     ): Uri {
         val now = System.currentTimeMillis()
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date(now))
@@ -49,7 +51,7 @@ object ReportExporter {
         row()
 
         row("CONNECTED NETWORK")
-        row("SSID", "BSSID", "RSSI (dBm)", "Band", "Channel", "Width (MHz)", "Link speed (Mbps)", "Security", "Gateway", "IP")
+        row("SSID", "BSSID", "RSSI (dBm)", "Band", "Channel", "Width (MHz)", "Link speed (Mbps)", "Standard", "Security", "Gateway", "IP")
         if (connected == null) {
             row("Tidak terhubung ke Wi-Fi")
         } else {
@@ -61,12 +63,31 @@ object ReportExporter {
                 connected.channel,
                 connected.channelWidthMhz ?: "",
                 connected.linkSpeedMbps,
+                connected.wifiStandard.orEmpty(),
                 connected.securityType,
                 connected.gatewayIp.orEmpty(),
                 connected.ipAddress.orEmpty()
             )
         }
         row()
+
+        if (latencyResult != null) {
+            row("CONNECTION HEALTH TEST")
+            row("Target", "Gateway ping (ms)", "Gateway jitter (ms)", "Gateway loss", "Internet ping (ms)", "Internet jitter (ms)", "Internet loss (%)", "DNS lookup (ms)", "Summary")
+            row(
+                latencyResult.dnsTarget,
+                latencyResult.gatewayPingMs?.let { String.format(Locale.ROOT, "%.1f", it) }
+                    ?: if (latencyResult.gatewayBlockedProbes) "Blocked/Inconclusive" else "Failed",
+                latencyResult.gatewayJitterMs?.let { String.format(Locale.ROOT, "%.1f", it) }.orEmpty(),
+                if (latencyResult.gatewayBlockedProbes) "Blocked" else "${latencyResult.gatewayLossPercent}%",
+                latencyResult.internetPingMs?.let { String.format(Locale.ROOT, "%.1f", it) } ?: "Failed",
+                latencyResult.internetJitterMs?.let { String.format(Locale.ROOT, "%.1f", it) }.orEmpty(),
+                latencyResult.internetLossPercent,
+                latencyResult.dnsLookupMs?.let { String.format(Locale.ROOT, "%.1f", it) }.orEmpty(),
+                latencyResult.summary
+            )
+            row()
+        }
 
         row("CHANNEL ANALYSIS")
         row("Band", analysis.band.label)
@@ -85,10 +106,15 @@ object ReportExporter {
         }
         row()
 
-        row("SCANNED NETWORKS (${analysis.band.label})")
-        row("SSID", "BSSID", "Vendor hint", "RSSI (dBm)", "Channel", "Width (MHz)", "Security", "Connected")
-        analysis.networksInBand.forEach { ap ->
+        row("SCANNED NETWORKS (ALL BANDS)")
+        row("Band", "SSID", "BSSID", "Vendor hint", "RSSI (dBm)", "Channel", "Width (MHz)", "Security", "Connected")
+        val allApsSorted = scanResults.sortedWith(
+            compareBy<ScannedWifiAp> { it.band.ordinal }
+                .thenByDescending { it.rssiDbm }
+        )
+        allApsSorted.forEach { ap ->
             row(
+                ap.band.label,
                 ap.ssid,
                 ap.bssid,
                 OuiLookup.vendorFor(ap.bssid).orEmpty(),
@@ -99,7 +125,7 @@ object ReportExporter {
                 if (ap.isConnected) "yes" else "no"
             )
         }
-        row("Total scan results", scanResults.size)
+        row("Total scan results", allApsSorted.size)
         row()
 
         row("WALK-TEST POINTS")
@@ -118,6 +144,7 @@ object ReportExporter {
         }
 
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        pruneOldExports(dir, keepCount = 4)
         val file = File(dir, "AirWave-report-$stamp.csv")
         file.writeText(builder.toString(), Charsets.UTF_8)
 
@@ -128,20 +155,27 @@ object ReportExporter {
         )
     }
 
+    private fun pruneOldExports(dir: File, keepCount: Int) {
+        val existing = dir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".csv", ignoreCase = true) }
+            ?.sortedByDescending { it.lastModified() }
+            ?: return
+        existing.drop(keepCount).forEach { runCatching { it.delete() } }
+    }
+
     /**
      * Neutralises spreadsheet formula injection. SSIDs and BSSIDs are attacker
-     * controlled, so a value such as `=HYPERLINK(...)` must never be interpreted
-     * as a formula when the report is opened in Excel or Google Sheets.
+     * controlled, so a value such as `=HYPERLINK(...)` (even with leading spaces)
+     * must never be interpreted as a formula when the report is opened in Excel or Google Sheets.
      *
      * Numeric cells are written without this guard by [exportCsv], so negative
      * dBm values stay numeric.
      */
     internal fun escapeCell(value: String): String {
-        val neutralized = if (value.isNotEmpty() && value[0] in FORMULA_PREFIXES) {
-            "'$value"
-        } else {
-            value
-        }
+        val trimmedStart = value.trimStart()
+        val needsGuard = (value.isNotEmpty() && value[0] in FORMULA_PREFIXES) ||
+            (trimmedStart.isNotEmpty() && trimmedStart[0] in FORMULA_PREFIXES)
+        val neutralized = if (needsGuard) "'$value" else value
         val needsQuotes = neutralized.contains(',') || neutralized.contains('"') ||
             neutralized.contains('\n') || neutralized.contains('\r')
         val escaped = neutralized.replace("\"", "\"\"")

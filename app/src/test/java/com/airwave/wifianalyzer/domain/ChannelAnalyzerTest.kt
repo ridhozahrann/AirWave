@@ -260,6 +260,119 @@ class ChannelAnalyzerTest {
         )
     }
 
+    @Test
+    fun `6 GHz non-PSC connected channel recommends switching to a PSC channel and emits warning`() {
+        val ownNonPsc = ConnectedWifiInfo(
+            ssid = "Home6E",
+            bssid = "aa:bb:cc:dd:ee:11",
+            rssiDbm = -55,
+            linkSpeedMbps = 1200,
+            frequencyMhz = 5955,
+            channel = 1, // Non-PSC
+            band = WifiBand.BAND_6_GHZ,
+            channelWidthMhz = 20,
+            securityType = "WPA3",
+            gatewayIp = "192.168.1.1",
+            ipAddress = "192.168.1.25"
+        )
+        val scan = listOf(
+            ap("Home6E", "aa:bb:cc:dd:ee:11", -55, 5955, 1, 20, WifiBand.BAND_6_GHZ)
+        )
+
+        val result = ChannelAnalyzer.analyze(scan, WifiBand.BAND_6_GHZ, ownNonPsc)
+        assertTrue(result.recommendedChannel != null)
+        assertTrue(ChannelAnalyzer.isPsc6GhzChannel(result.recommendedChannel!!))
+        assertTrue(result.warnings.any { it.title.contains("Non-PSC", ignoreCase = true) })
+    }
+
+    @Test
+    fun `6 GHz overlap treats orthogonal 20 MHz channels lightly and models 160 MHz bonded block`() {
+        // Adjacent 20 MHz channels in 6 GHz (Ch 1 vs Ch 5) are orthogonal
+        assertTrue(ChannelAnalyzer.overlapFactor6Ghz(5, 1, 20) <= 0.15)
+        // Primary Ch 37 at 160 MHz bonds block idx 8..15 (Ch 33..61), not Ch 69
+        assertEquals(0.90, ChannelAnalyzer.overlapFactor6Ghz(45, 37, 160), 0.001)
+        assertEquals(0.0, ChannelAnalyzer.overlapFactor6Ghz(69, 37, 160), 0.001)
+    }
+
+    @Test
+    fun `6 GHz chart retains connected channel when more than 20 channels are detected`() {
+        val ownConnected = ConnectedWifiInfo(
+            ssid = "Home6E",
+            bssid = "aa:bb:cc:dd:ee:11",
+            rssiDbm = -55,
+            linkSpeedMbps = 1200,
+            frequencyMhz = 5955,
+            channel = 1,
+            band = WifiBand.BAND_6_GHZ,
+            channelWidthMhz = 20,
+            securityType = "WPA3",
+            gatewayIp = "192.168.1.1",
+            ipAddress = "192.168.1.25"
+        )
+        val scan = (1..25).map { idx ->
+            val ch = 1 + idx * 4
+            ap("AP$idx", "77:77:77:77:77:${idx.toString().padStart(2, '0')}", -60, 5950 + ch * 5, ch, 20, WifiBand.BAND_6_GHZ)
+        } + ap("Home6E", "aa:bb:cc:dd:ee:11", -55, 5955, 1, 20, WifiBand.BAND_6_GHZ)
+
+        val result = ChannelAnalyzer.analyze(scan, WifiBand.BAND_6_GHZ, ownConnected)
+        assertTrue(result.scores.size <= 20)
+        assertTrue(result.scores.any { it.channel == 1 })
+        assertTrue(result.scores.any { it.channel == result.recommendedChannel })
+    }
+
+    @Test
+    fun `2_4 GHz 40 MHz AP with centerFreq0 models asymmetric overlap accurately`() {
+        // Primary Ch 1 bonded with Ch 5 has centerFreq0 = 2422 MHz (Ch 3)
+        val factorOnCh5 = ChannelAnalyzer.overlapFactor24Ghz(5, 1, 40, apCenterFreq0Mhz = 2422)
+        val factorOnCh11 = ChannelAnalyzer.overlapFactor24Ghz(11, 1, 40, apCenterFreq0Mhz = 2422)
+        assertEquals(1.0, factorOnCh5, 0.001)
+        assertEquals(0.0, factorOnCh11, 0.001)
+    }
+
+    @Test
+    fun `security warnings flag Open Wi-Fi and open evil-twin clones`() {
+        val openConnected = ConnectedWifiInfo(
+            ssid = "CafeGratis",
+            bssid = "aa:bb:cc:dd:ee:01",
+            rssiDbm = -55,
+            linkSpeedMbps = 144,
+            frequencyMhz = 2412,
+            channel = 1,
+            band = WifiBand.BAND_24_GHZ,
+            channelWidthMhz = 20,
+            securityType = "Open",
+            gatewayIp = "192.168.1.1",
+            ipAddress = "192.168.1.25"
+        )
+        val openRes = ChannelAnalyzer.analyze(
+            listOf(ap("CafeGratis", "aa:bb:cc:dd:ee:01", -55, 2412, 1, 20)),
+            WifiBand.BAND_24_GHZ,
+            openConnected
+        )
+        assertTrue(openRes.warnings.any { it.title.contains("Keamanan Wi-Fi Lemah") })
+
+        val wpa2Connected = openConnected.copy(ssid = "KantorAman", securityType = "WPA2")
+        val cloneRes = ChannelAnalyzer.analyze(
+            listOf(
+                ap("KantorAman", "aa:bb:cc:dd:ee:01", -55, 2412, 1, 20),
+                ScannedWifiAp(
+                    ssid = "KantorAman",
+                    bssid = "99:99:99:99:99:99",
+                    rssiDbm = -50,
+                    frequencyMhz = 2412,
+                    channel = 1,
+                    band = WifiBand.BAND_24_GHZ,
+                    channelWidthMhz = 20,
+                    securityType = "Open",
+                    isConnected = false
+                )
+            ),
+            WifiBand.BAND_24_GHZ,
+            wpa2Connected
+        )
+        assertTrue(cloneRes.warnings.any { it.title.contains("Duplikat Tanpa Sandi") })
+    }
+
     private fun ap(
         ssid: String,
         bssid: String,

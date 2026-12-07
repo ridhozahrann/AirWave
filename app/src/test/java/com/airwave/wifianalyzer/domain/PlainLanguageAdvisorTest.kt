@@ -1,7 +1,10 @@
 package com.airwave.wifianalyzer.domain
 
 import com.airwave.wifianalyzer.domain.model.ConnectedWifiInfo
+import com.airwave.wifianalyzer.domain.model.LatencyProbeResult
+import com.airwave.wifianalyzer.domain.model.SignalQuality
 import com.airwave.wifianalyzer.domain.model.WifiBand
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -30,7 +33,9 @@ class PlainLanguageAdvisorTest {
             PlainLanguageAdvisor.explainGatewayPing(null),
             PlainLanguageAdvisor.explainInternetPing(null),
             PlainLanguageAdvisor.explainJitter(null),
-            PlainLanguageAdvisor.explainPacketLoss(null)
+            PlainLanguageAdvisor.explainPacketLoss(null),
+            PlainLanguageAdvisor.explainDnsLookup(45.0),
+            PlainLanguageAdvisor.explainWifiStandard("Wi-Fi 6")
         )
 
         explanations.forEach { exp ->
@@ -39,6 +44,27 @@ class PlainLanguageAdvisorTest {
             assertTrue(exp.analogy.isNotBlank())
             assertTrue(exp.actionTips.isNotEmpty())
         }
+    }
+
+    @Test
+    fun `packet loss explanation does not report 100 percent loss when router blocks probes`() {
+        val result = LatencyProbeResult(
+            gatewayPingMs = null,
+            gatewayLossPercent = 100,
+            internetPingMs = 24.0,
+            internetJitterMs = 2.0,
+            internetLossPercent = 0,
+            dnsTarget = "1.1.1.1",
+            status = SignalQuality.MODERATE,
+            summary = "Router tidak menjawab uji ping, tetapi internet tetap lancar.",
+            detailAdvice = "Router memblokir ping.",
+            timestampMillis = 1000L,
+            gatewayBlockedProbes = true
+        )
+
+        val exp = PlainLanguageAdvisor.explainPacketLoss(result)
+        assertTrue(exp.shortSummary.contains("0%"))
+        assertFalse(exp.shortSummary.contains("100%"))
     }
 
     @Test

@@ -90,4 +90,52 @@ class LatencyStatsCalculatorTest {
         assertEquals(4.0, jitter!!, 0.001)
         assertNull(LatencyStatsCalculator.calculateJitter(emptyList()))
     }
+
+    @Test
+    fun `gatewayBlockedProbes is true only when gateway blocks probes and internet responds`() {
+        val blockedOk = LatencyStatsCalculator.computeSummary(
+            gatewaySamplesMs = listOf(null, null, null, null, null),
+            internetSamplesMs = listOf(22.0, 24.0, 23.0, 25.0, 22.0, 23.0),
+            dnsTarget = "1.1.1.1",
+            timestampMillis = 1000L
+        )
+        assertTrue(blockedOk.gatewayBlockedProbes)
+
+        val gwHealthy = LatencyStatsCalculator.computeSummary(
+            gatewaySamplesMs = listOf(3.0, 4.0, 3.5, 4.0, 3.2),
+            internetSamplesMs = listOf(22.0, 24.0, 23.0, 25.0, 22.0, 23.0),
+            dnsTarget = "1.1.1.1",
+            timestampMillis = 1000L
+        )
+        assertFalse(gwHealthy.gatewayBlockedProbes)
+        assertNotNull(gwHealthy.gatewayJitterMs)
+    }
+
+    @Test
+    fun `gateway blocking probes with slow or lossy internet does not claim internet is smooth`() {
+        val result = LatencyStatsCalculator.computeSummary(
+            gatewaySamplesMs = listOf(null, null, null, null, null),
+            internetSamplesMs = listOf(180.0, 220.0, null, 240.0, 190.0, 210.0),
+            dnsTarget = "1.1.1.1",
+            timestampMillis = 1000L
+        )
+
+        assertEquals(SignalQuality.MODERATE, result.status)
+        assertFalse(result.summary.contains("internet tetap lancar", ignoreCase = true))
+        assertTrue(result.summary.contains("melambat", ignoreCase = true))
+    }
+
+    @Test
+    fun `slow DNS lookup appends DNS advice when internet ping is healthy`() {
+        val result = LatencyStatsCalculator.computeSummary(
+            gatewaySamplesMs = listOf(3.0, 3.5, 3.2, 3.1, 3.4),
+            internetSamplesMs = listOf(20.0, 22.0, 21.0, 23.0, 22.0, 21.0),
+            dnsTarget = "1.1.1.1",
+            timestampMillis = 1000L,
+            dnsLookupMs = 280.0
+        )
+
+        assertEquals(280.0, result.dnsLookupMs!!, 0.001)
+        assertTrue(result.detailAdvice.contains("DNS", ignoreCase = true))
+    }
 }

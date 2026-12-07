@@ -1,16 +1,20 @@
 package com.airwave.wifianalyzer
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,6 +23,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.airwave.wifianalyzer.domain.model.ThemePreference
 import com.airwave.wifianalyzer.ui.AirWaveApp
 import com.airwave.wifianalyzer.ui.AirWaveEvent
 import com.airwave.wifianalyzer.ui.AirWaveViewModel
@@ -63,8 +68,29 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            AirWaveTheme {
-                val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val darkTheme = when (state.settings.theme) {
+                ThemePreference.SYSTEM -> systemDark
+                ThemePreference.LIGHT -> false
+                ThemePreference.DARK -> true
+            }
+
+            DisposableEffect(darkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.auto(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT
+                    ) { darkTheme },
+                    navigationBarStyle = SystemBarStyle.auto(
+                        android.graphics.Color.argb(0xe6, 0xFF, 0xFF, 0xFF),
+                        android.graphics.Color.argb(0x80, 0x1b, 0x1b, 0x1b)
+                    ) { darkTheme }
+                )
+                onDispose { }
+            }
+
+            AirWaveTheme(darkTheme = darkTheme) {
                 val lifecycleOwner = LocalLifecycleOwner.current
 
                 val permissionLauncher = rememberLauncherForActivityResult(
@@ -79,14 +105,19 @@ class MainActivity : ComponentActivity() {
                         when (event) {
                             Lifecycle.Event.ON_START -> {
                                 viewModel.startWifiObservation()
-                                viewModel.onResumeRefresh()
                             }
                             Lifecycle.Event.ON_RESUME -> {
                                 viewModel.onResumeRefresh()
                                 val pending = pendingInstallUri
-                                if (pending != null && packageManager.canRequestPackageInstalls()) {
+                                if (pending != null) {
                                     pendingInstallUri = null
-                                    launchInstaller(pending)
+                                    if (packageManager.canRequestPackageInstalls()) {
+                                        launchInstaller(pending)
+                                    } else {
+                                        viewModel.notifyAction(
+                                            "Izin pemasangan belum diberikan. Pemasangan pembaruan dibatalkan."
+                                        )
+                                    }
                                 }
                             }
                             Lifecycle.Event.ON_STOP -> viewModel.stopWifiObservation()
@@ -117,6 +148,7 @@ class MainActivity : ComponentActivity() {
                                             )
                                         )
                                     } catch (_: Exception) {
+                                        pendingInstallUri = null
                                         viewModel.notifyAction(
                                             "Buka Pengaturan > Aplikasi > AirWave > Instal aplikasi " +
                                                 "tidak dikenal, aktifkan izinnya, lalu coba lagi."
@@ -140,6 +172,30 @@ class MainActivity : ComponentActivity() {
                                     viewModel.notifyAction(
                                         "Tidak ada aplikasi yang bisa membagikan laporan CSV."
                                     )
+                                }
+                            }
+                            is AirWaveEvent.ShareText -> {
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, event.text)
+                                }
+                                try {
+                                    startActivity(Intent.createChooser(send, event.chooserTitle))
+                                } catch (_: Exception) {
+                                    viewModel.notifyAction(
+                                        "Tidak ada aplikasi yang bisa membagikan ringkasan teks."
+                                    )
+                                }
+                            }
+                            is AirWaveEvent.CopyToClipboard -> {
+                                val clipboard = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+                                if (clipboard != null) {
+                                    clipboard.setPrimaryClip(
+                                        ClipData.newPlainText(event.label, event.text)
+                                    )
+                                    viewModel.notifyAction("${event.label} disalin.")
+                                } else {
+                                    viewModel.notifyAction("Papan klip tidak tersedia di perangkat ini.")
                                 }
                             }
                             is AirWaveEvent.OpenUrl -> {
@@ -167,17 +223,29 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                     onOpenAppSettings = {
-                        val intent = Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.fromParts("package", packageName, null)
-                        )
-                        startActivity(intent)
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", packageName, null)
+                            )
+                            startActivity(intent)
+                        } catch (_: Exception) {
+                            viewModel.notifyAction("Tidak bisa membuka halaman pengaturan aplikasi.")
+                        }
                     },
                     onOpenLocationSettings = {
-                        startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                        try {
+                            startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                        } catch (_: Exception) {
+                            viewModel.notifyAction("Tidak bisa membuka pengaturan lokasi.")
+                        }
                     },
                     onOpenWifiSettings = {
-                        startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                        try {
+                            startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                        } catch (_: Exception) {
+                            viewModel.notifyAction("Tidak bisa membuka pengaturan Wi-Fi.")
+                        }
                     }
                 )
             }

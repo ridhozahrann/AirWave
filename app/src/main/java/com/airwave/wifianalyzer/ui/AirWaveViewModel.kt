@@ -9,18 +9,24 @@ import com.airwave.wifianalyzer.data.LatencyTestProgress
 import com.airwave.wifianalyzer.data.NetworkHealthTester
 import com.airwave.wifianalyzer.data.ReportExporter
 import com.airwave.wifianalyzer.data.ScanTriggerResult
+import com.airwave.wifianalyzer.data.SettingsStore
 import com.airwave.wifianalyzer.data.UpdateChecker
 import com.airwave.wifianalyzer.data.WalkTestStore
 import com.airwave.wifianalyzer.data.WifiRepository
 import com.airwave.wifianalyzer.data.WifiSnapshot
 import com.airwave.wifianalyzer.domain.ChannelAnalyzer
+import com.airwave.wifianalyzer.domain.Troubleshooter
+import com.airwave.wifianalyzer.domain.model.AppSettings
 import com.airwave.wifianalyzer.domain.model.AppUpdateInfo
 import com.airwave.wifianalyzer.domain.model.ChannelAnalysisResult
 import com.airwave.wifianalyzer.domain.model.ConnectedWifiInfo
 import com.airwave.wifianalyzer.domain.model.LatencyProbeResult
 import com.airwave.wifianalyzer.domain.model.LocationPermissionLevel
+import com.airwave.wifianalyzer.domain.model.OptimizationSnapshot
 import com.airwave.wifianalyzer.domain.model.ScannedWifiAp
 import com.airwave.wifianalyzer.domain.model.SignalSample
+import com.airwave.wifianalyzer.domain.model.ThemePreference
+import com.airwave.wifianalyzer.domain.model.UnifiedDiagnosis
 import com.airwave.wifianalyzer.domain.model.UpdateCheckResult
 import com.airwave.wifianalyzer.domain.model.WalkTestPoint
 import com.airwave.wifianalyzer.domain.model.WifiBand
@@ -34,6 +40,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -42,6 +49,7 @@ data class AirWaveUiState(
     val locationPermissionLevel: LocationPermissionLevel = LocationPermissionLevel.NONE,
     val isLocationEnabled: Boolean = false,
     val isWifiEnabled: Boolean = false,
+    val is6GhzHardwareSupported: Boolean = false,
     val connected: ConnectedWifiInfo? = null,
     val scanResults: List<ScannedWifiAp> = emptyList(),
     val selectedBand: WifiBand = WifiBand.BAND_24_GHZ,
@@ -62,16 +70,23 @@ data class AirWaveUiState(
     val latencyGatewayIp: String? = null,
     val signalHistory: List<SignalSample> = emptyList(),
     val walkTestPoints: List<WalkTestPoint> = emptyList(),
+    val isRecordingWalkPoint: Boolean = false,
     val updateInfo: AppUpdateInfo? = null,
     val isCheckingUpdate: Boolean = false,
     val isDownloadingUpdate: Boolean = false,
+    val downloadProgressPercent: Int? = null,
     val updateMessage: String? = null,
-    val actionMessage: String? = null
+    val actionMessage: String? = null,
+    val unifiedDiagnosis: UnifiedDiagnosis? = null,
+    val beforeSnapshot: OptimizationSnapshot? = null,
+    val settings: AppSettings = AppSettings()
 )
 
 sealed interface AirWaveEvent {
     data class InstallApk(val uri: Uri) : AirWaveEvent
     data class ShareFile(val uri: Uri, val mimeType: String) : AirWaveEvent
+    data class ShareText(val text: String, val chooserTitle: String) : AirWaveEvent
+    data class CopyToClipboard(val label: String, val text: String) : AirWaveEvent
     data class OpenUrl(val url: String) : AirWaveEvent
 }
 
@@ -81,8 +96,9 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
     private val healthTester = NetworkHealthTester()
     private val updateChecker = UpdateChecker(application.applicationContext)
     private val walkTestStore = WalkTestStore(application.applicationContext)
+    private val settingsStore = SettingsStore(application.applicationContext)
 
-    private val _uiState = MutableStateFlow(AirWaveUiState(walkTestPoints = walkTestStore.load()))
+    private val _uiState = MutableStateFlow(AirWaveUiState())
     val uiState: StateFlow<AirWaveUiState> = _uiState.asStateFlow()
 
     private val _events = MutableSharedFlow<AirWaveEvent>(extraBufferCapacity = 4)
@@ -90,11 +106,31 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
 
     private var latencyJob: Job? = null
     private var observeJob: Job? = null
+    private var signalPollJob: Job? = null
+    private var downloadJob: Job? = null
     private var initialBandSynced = false
     private var lastAppliedSequence = 0L
+    private var latencyConnectionSig: String? = null
 
     init {
-        startWifiObservation()
+        viewModelScope.launch {
+            val (points, settings, before, supports6Ghz) = withContext(Dispatchers.IO) {
+                InitialLoad(
+                    points = walkTestStore.load(),
+                    settings = settingsStore.loadSettings(),
+                    before = settingsStore.loadBeforeSnapshot(),
+                    supports6Ghz = repository.is6GhzSupported()
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    walkTestPoints = points,
+                    settings = settings,
+                    beforeSnapshot = before,
+                    is6GhzHardwareSupported = supports6Ghz
+                )
+            }
+        }
         // Refresh the relative "last updated" label every 5 seconds cleanly
         viewModelScope.launch {
             while (true) {
@@ -112,10 +148,59 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun startWifiObservation() {
-        if (observeJob?.isActive == true) return
-        observeJob = viewModelScope.launch {
-            repository.observeWifiUpdates().collect { snapshot ->
-                applySnapshot(snapshot)
+        if (observeJob?.isActive != true) {
+            observeJob = viewModelScope.launch {
+                repository.observeWifiUpdates().collect { snapshot ->
+                    applySnapshot(snapshot)
+                }
+            }
+        }
+        if (signalPollJob?.isActive != true) {
+            signalPollJob = viewModelScope.launch {
+                while (isActive) {
+                    delay(SIGNAL_POLL_INTERVAL_MS)
+                    val current = _uiState.value
+                    val prevConnected = current.connected ?: continue
+                    val liveConnected = repository.readConnectedOnly() ?: continue
+                    if (connectionSignature(liveConnected) != connectionSignature(prevConnected)) {
+                        continue
+                    }
+                    val now = System.currentTimeMillis()
+                    val cutoff = now - SIGNAL_HISTORY_WINDOW_MS
+                    val mergedConnected = prevConnected.copy(
+                        rssiDbm = liveConnected.rssiDbm,
+                        linkSpeedMbps = liveConnected.linkSpeedMbps.takeIf { it > 0 }
+                            ?: prevConnected.linkSpeedMbps,
+                        txLinkSpeedMbps = liveConnected.txLinkSpeedMbps
+                            ?: prevConnected.txLinkSpeedMbps,
+                        rxLinkSpeedMbps = liveConnected.rxLinkSpeedMbps
+                            ?: prevConnected.rxLinkSpeedMbps
+                    )
+                    _uiState.update { state ->
+                        val pruned = state.signalHistory.filter { it.timestampMillis >= cutoff }
+                        val last = pruned.lastOrNull()
+                        val updatedHistory = if (last == null || now - last.timestampMillis >= 2_500L) {
+                            (pruned + SignalSample(now, mergedConnected.rssiDbm)).takeLast(72)
+                        } else {
+                            pruned
+                        }
+                        val connectedBandAnalysis = analysisForConnectedBand(
+                            scanResults = state.scanResults,
+                            selectedBand = state.selectedBand,
+                            selectedBandAnalysis = state.selectedBandAnalysis,
+                            connected = mergedConnected
+                        )
+                        state.copy(
+                            connected = mergedConnected,
+                            signalHistory = updatedHistory,
+                            unifiedDiagnosis = Troubleshooter.diagnose(
+                                connected = mergedConnected,
+                                analysis = connectedBandAnalysis,
+                                latencyResult = state.latencyResult
+                            )
+                        )
+                    }
+                }
             }
         }
     }
@@ -123,6 +208,8 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
     fun stopWifiObservation() {
         observeJob?.cancel()
         observeJob = null
+        signalPollJob?.cancel()
+        signalPollJob = null
     }
 
     fun onResumeRefresh() {
@@ -175,12 +262,24 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
     fun selectBand(band: WifiBand) {
         initialBandSynced = true
         _uiState.update { state ->
+            val analysis = ChannelAnalyzer.analyze(
+                networks = state.scanResults,
+                band = band,
+                connected = state.connected
+            )
+            val connectedBandAnalysis = analysisForConnectedBand(
+                scanResults = state.scanResults,
+                selectedBand = band,
+                selectedBandAnalysis = analysis,
+                connected = state.connected
+            )
             state.copy(
                 selectedBand = band,
-                selectedBandAnalysis = ChannelAnalyzer.analyze(
-                    networks = state.scanResults,
-                    band = band,
-                    connected = state.connected
+                selectedBandAnalysis = analysis,
+                unifiedDiagnosis = Troubleshooter.diagnose(
+                    connected = state.connected,
+                    analysis = connectedBandAnalysis,
+                    latencyResult = state.latencyResult
                 )
             )
         }
@@ -188,11 +287,15 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
 
     fun runLatencyTest() {
         if (_uiState.value.isTestingLatency) return
-        val gatewayIp = _uiState.value.connected?.gatewayIp
+        val currentState = _uiState.value
+        val gatewayIp = currentState.connected?.gatewayIp
         val totalSteps = if (gatewayIp.isNullOrBlank()) 6 else 11
+        val connSig = connectionSignature(currentState.connected)
 
         latencyJob?.cancel()
         latencyJob = viewModelScope.launch {
+            val wifiNetwork = withContext(Dispatchers.IO) { repository.activeWifiNetwork() }
+            val customTarget = _uiState.value.settings.customPingHost.trim().ifBlank { null }
             _uiState.update {
                 it.copy(
                     isTestingLatency = true,
@@ -201,15 +304,31 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             try {
-                val result = healthTester.runTest(gatewayIp = gatewayIp) { progress ->
+                val result = healthTester.runTest(
+                    gatewayIp = gatewayIp,
+                    wifiNetwork = wifiNetwork,
+                    customTarget = customTarget
+                ) { progress ->
                     _uiState.update { it.copy(latencyProgress = progress) }
                 }
-                _uiState.update {
-                    it.copy(
+                latencyConnectionSig = connSig
+                _uiState.update { state ->
+                    val connectedBandAnalysis = analysisForConnectedBand(
+                        scanResults = state.scanResults,
+                        selectedBand = state.selectedBand,
+                        selectedBandAnalysis = state.selectedBandAnalysis,
+                        connected = state.connected
+                    )
+                    state.copy(
                         isTestingLatency = false,
                         latencyProgress = null,
                         latencyResult = result,
-                        latencyGatewayIp = gatewayIp
+                        latencyGatewayIp = gatewayIp,
+                        unifiedDiagnosis = Troubleshooter.diagnose(
+                            connected = state.connected,
+                            analysis = connectedBandAnalysis,
+                            latencyResult = result
+                        )
                     )
                 }
             } catch (_: CancellationException) {
@@ -282,35 +401,55 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
     fun downloadUpdate() {
         val info = _uiState.value.updateInfo ?: return
         if (_uiState.value.isDownloadingUpdate) return
-        viewModelScope.launch {
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isDownloadingUpdate = true,
+                    downloadProgressPercent = 0,
                     updateMessage = "Mengunduh pembaruan v${info.versionName}…"
                 )
             }
             try {
                 val uri = updateChecker.downloadApk(info) { percent ->
                     _uiState.update {
-                        it.copy(updateMessage = "Mengunduh pembaruan v${info.versionName}… $percent%")
+                        it.copy(
+                            downloadProgressPercent = percent,
+                            updateMessage = "Mengunduh pembaruan v${info.versionName}… $percent%"
+                        )
                     }
                 }
                 _uiState.update {
                     it.copy(
                         isDownloadingUpdate = false,
+                        downloadProgressPercent = null,
                         updateMessage = "Unduhan selesai. Android akan membuka pemasang aplikasi."
                     )
                 }
                 _events.emit(AirWaveEvent.InstallApk(uri))
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isDownloadingUpdate = false,
+                        downloadProgressPercent = null,
+                        updateMessage = "Unduhan pembaruan dibatalkan."
+                    )
+                }
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         isDownloadingUpdate = false,
+                        downloadProgressPercent = null,
                         updateMessage = "Unduhan gagal: ${e.message ?: "jaringan tidak stabil"}"
                     )
                 }
             }
         }
+    }
+
+    fun cancelUpdateDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
     }
 
     fun openReleasePage() {
@@ -320,7 +459,11 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openRouterAdmin(gatewayIp: String?) {
-        val host = gatewayIp?.takeIf { it.isNotBlank() } ?: return
+        val host = gatewayIp?.takeIf { it.isNotBlank() }
+        if (host == null) {
+            notifyAction("Alamat IP router belum terdeteksi.")
+            return
+        }
         _events.tryEmit(AirWaveEvent.OpenUrl("http://$host"))
     }
 
@@ -335,7 +478,8 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                         connected = current.connected,
                         scanResults = current.scanResults,
                         analysis = current.selectedBandAnalysis,
-                        walkTestPoints = current.walkTestPoints
+                        walkTestPoints = current.walkTestPoints,
+                        latencyResult = current.latencyResult
                     )
                 }
                 _events.emit(AirWaveEvent.ShareFile(uri, "text/csv"))
@@ -347,13 +491,86 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun recordWalkTestPoint(label: String) {
+    fun shareTextSummary() {
         val current = _uiState.value
+        val connectedBandAnalysis = analysisForConnectedBand(
+            scanResults = current.scanResults,
+            selectedBand = current.selectedBand,
+            selectedBandAnalysis = current.selectedBandAnalysis,
+            connected = current.connected
+        )
+        val summary = Troubleshooter.formatShareableText(
+            appVersion = BuildConfig.VERSION_NAME,
+            connected = current.connected,
+            analysis = connectedBandAnalysis,
+            latencyResult = current.latencyResult,
+            walkTestPoints = current.walkTestPoints
+        )
+        _events.tryEmit(AirWaveEvent.ShareText(summary, "Bagikan ringkasan AirWave"))
+    }
+
+    fun copyText(label: String, value: String) {
+        if (value.isBlank()) return
+        _events.tryEmit(AirWaveEvent.CopyToClipboard(label, value))
+    }
+
+    fun recordWalkTestPoint(label: String, withQuickPing: Boolean = false) {
+        val current = _uiState.value
+        if (current.isRecordingWalkPoint) return
         val connected = current.connected ?: return
         val cleanLabel = label.trim().ifBlank { "Titik ${current.walkTestPoints.size + 1}" }
-        val freshPing = current.latencyResult?.gatewayPingMs
-            ?.takeIf { current.latencyGatewayIp == connected.gatewayIp }
-        val stalePing = current.latencyResult != null && freshPing == null
+
+        if (withQuickPing && !connected.gatewayIp.isNullOrBlank()) {
+            viewModelScope.launch {
+                _uiState.update { it.copy(isRecordingWalkPoint = true) }
+                try {
+                    val wifiNet = withContext(Dispatchers.IO) { repository.activeWifiNetwork() }
+                    val quickPing = healthTester.quickGatewayPing(connected.gatewayIp, wifiNet)
+                    val point = WalkTestPoint(
+                        id = UUID.randomUUID().toString(),
+                        label = cleanLabel,
+                        ssid = connected.ssid,
+                        rssiDbm = connected.rssiDbm,
+                        channel = connected.channel,
+                        band = connected.band,
+                        gatewayPingMs = quickPing,
+                        timestampMillis = System.currentTimeMillis()
+                    )
+                    val updated = _uiState.value.walkTestPoints + point
+                    withContext(Dispatchers.IO) { walkTestStore.save(updated) }
+                    _uiState.update {
+                        it.copy(
+                            walkTestPoints = updated,
+                            isRecordingWalkPoint = false,
+                            actionMessage = if (quickPing == null) {
+                                "Titik '$cleanLabel' dicatat, tetapi router tidak menjawab uji ping cepat."
+                            } else {
+                                "Titik '$cleanLabel' dicatat dengan ping lokal ${String.format(java.util.Locale.ROOT, "%.1f", quickPing)} ms."
+                            }
+                        )
+                    }
+                } catch (_: CancellationException) {
+                    _uiState.update { it.copy(isRecordingWalkPoint = false) }
+                } catch (e: Exception) {
+                    _uiState.update {
+                        it.copy(
+                            isRecordingWalkPoint = false,
+                            actionMessage = "Gagal mencatat titik walk-test: ${e.message ?: "kesalahan tidak diketahui"}"
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val currentSig = connectionSignature(connected)
+        val freshPing = current.latencyResult?.gatewayPingMs?.takeIf {
+            current.latencyGatewayIp == connected.gatewayIp &&
+                latencyConnectionSig == currentSig &&
+                (now - current.latencyResult.timestampMillis) <= WALK_PING_FRESHNESS_MS
+        }
+        val stalePing = current.latencyResult?.gatewayPingMs != null && freshPing == null
         val point = WalkTestPoint(
             id = UUID.randomUUID().toString(),
             label = cleanLabel,
@@ -362,15 +579,15 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
             channel = connected.channel,
             band = connected.band,
             gatewayPingMs = freshPing,
-            timestampMillis = System.currentTimeMillis()
+            timestampMillis = now
         )
         val updated = current.walkTestPoints + point
-        walkTestStore.save(updated)
+        viewModelScope.launch(Dispatchers.IO) { walkTestStore.save(updated) }
         _uiState.update {
             it.copy(
                 walkTestPoints = updated,
                 actionMessage = if (stalePing) {
-                    "Ping router berasal dari jaringan lain, jadi tidak disertakan. Jalankan Tes Koneksi lagi bila ingin mencatat ping untuk titik ini."
+                    "Ping dari tes sebelumnya sudah lewat >20 detik atau dari jaringan lain, jadi tidak disertakan. Gunakan 'Catat + Ping' untuk mengukur ping titik ini."
                 } else {
                     null
                 }
@@ -380,13 +597,81 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
 
     fun removeWalkTestPoint(id: String) {
         val updated = _uiState.value.walkTestPoints.filterNot { it.id == id }
-        walkTestStore.save(updated)
+        viewModelScope.launch(Dispatchers.IO) { walkTestStore.save(updated) }
         _uiState.update { it.copy(walkTestPoints = updated) }
     }
 
     fun clearWalkTest() {
-        walkTestStore.clear()
+        viewModelScope.launch(Dispatchers.IO) { walkTestStore.clear() }
         _uiState.update { it.copy(walkTestPoints = emptyList()) }
+    }
+
+    fun saveBeforeSnapshot() {
+        val current = _uiState.value
+        val connected = current.connected ?: return
+        val connectedBandAnalysis = analysisForConnectedBand(
+            scanResults = current.scanResults,
+            selectedBand = current.selectedBand,
+            selectedBandAnalysis = current.selectedBandAnalysis,
+            connected = connected
+        )
+        val currentChannelScore = connectedBandAnalysis.scores
+            .firstOrNull { it.channel == connected.channel }
+            ?.congestionScore
+        val freshLatency = current.latencyResult?.takeIf {
+            latencyConnectionSig == connectionSignature(connected)
+        }
+        val snapshot = OptimizationSnapshot(
+            label = "Sebelum Optimasi",
+            ssid = connected.ssid,
+            rssiDbm = connected.rssiDbm,
+            band = connected.band,
+            channel = connected.channel,
+            congestionScore = currentChannelScore,
+            gatewayPingMs = freshLatency?.gatewayPingMs,
+            internetPingMs = freshLatency?.internetPingMs,
+            internetJitterMs = freshLatency?.internetJitterMs,
+            timestampMillis = System.currentTimeMillis()
+        )
+        viewModelScope.launch(Dispatchers.IO) { settingsStore.saveBeforeSnapshot(snapshot) }
+        _uiState.update {
+            it.copy(
+                beforeSnapshot = snapshot,
+                actionMessage = "Kondisi awal disimpan. Ubah channel atau posisi router, lalu bandingkan hasilnya."
+            )
+        }
+    }
+
+    fun clearBeforeSnapshot() {
+        viewModelScope.launch(Dispatchers.IO) { settingsStore.saveBeforeSnapshot(null) }
+        _uiState.update { it.copy(beforeSnapshot = null) }
+    }
+
+    fun setThemePreference(preference: ThemePreference) {
+        val updated = _uiState.value.settings.copy(theme = preference)
+        viewModelScope.launch(Dispatchers.IO) { settingsStore.saveSettings(updated) }
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    fun setCustomPingHost(host: String) {
+        val updated = _uiState.value.settings.copy(customPingHost = host.trim())
+        viewModelScope.launch(Dispatchers.IO) { settingsStore.saveSettings(updated) }
+        _uiState.update {
+            it.copy(
+                settings = updated,
+                actionMessage = if (updated.customPingHost.isBlank()) {
+                    "Target tes internet dikembalikan ke default (1.1.1.1 / 9.9.9.9)."
+                } else {
+                    "Target tes kustom disimpan: ${updated.customPingHost}."
+                }
+            )
+        }
+    }
+
+    fun setHideUnsupported6Ghz(hide: Boolean) {
+        val updated = _uiState.value.settings.copy(hideUnsupported6Ghz = hide)
+        viewModelScope.launch(Dispatchers.IO) { settingsStore.saveSettings(updated) }
+        _uiState.update { it.copy(settings = updated) }
     }
 
     fun dismissActionMessage() {
@@ -413,6 +698,7 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
         if (networkChanged) {
             latencyJob?.cancel()
             latencyJob = null
+            latencyConnectionSig = null
         }
 
         val connectedBand = snapshot.connected?.band
@@ -432,19 +718,28 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
             band = bandToUse,
             connected = snapshot.connected
         )
+        val connectedBandAnalysis = analysisForConnectedBand(
+            scanResults = snapshot.scanResults,
+            selectedBand = bandToUse,
+            selectedBandAnalysis = analysis,
+            connected = snapshot.connected
+        )
+        val newLatencyResult = if (networkChanged) null else previous.latencyResult
 
         val now = System.currentTimeMillis()
-        val history = if (snapshot.connected != null) {
-            val last = previous.signalHistory.lastOrNull()
-            if (last == null || now - last.timestampMillis >= 5_000L) {
-                (previous.signalHistory + SignalSample(now, snapshot.connected.rssiDbm)).takeLast(36)
-            } else {
-                previous.signalHistory
+        val cutoff = now - SIGNAL_HISTORY_WINDOW_MS
+        val history = when {
+            snapshot.connected == null -> emptyList()
+            networkChanged -> listOf(SignalSample(now, snapshot.connected.rssiDbm))
+            else -> {
+                val pruned = previous.signalHistory.filter { it.timestampMillis >= cutoff }
+                val last = pruned.lastOrNull()
+                if (last == null || now - last.timestampMillis >= 2_500L) {
+                    (pruned + SignalSample(now, snapshot.connected.rssiDbm)).takeLast(72)
+                } else {
+                    pruned
+                }
             }
-        } else if (previous.connected != null) {
-            emptyList()
-        } else {
-            previous.signalHistory
         }
 
         _uiState.update { state ->
@@ -470,8 +765,34 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                 latencyProgress = if (networkChanged) null else state.latencyProgress,
                 latencyResult = if (networkChanged) null else state.latencyResult,
                 latencyGatewayIp = if (networkChanged) null else state.latencyGatewayIp,
-                signalHistory = history
+                signalHistory = history,
+                unifiedDiagnosis = Troubleshooter.diagnose(
+                    connected = snapshot.connected,
+                    analysis = connectedBandAnalysis,
+                    latencyResult = newLatencyResult
+                )
             )
+        }
+    }
+
+    private fun analysisForConnectedBand(
+        scanResults: List<ScannedWifiAp>,
+        selectedBand: WifiBand,
+        selectedBandAnalysis: ChannelAnalysisResult,
+        connected: ConnectedWifiInfo?
+    ): ChannelAnalysisResult {
+        val connectedBand = connected?.band
+        return if (connectedBand != null &&
+            connectedBand != WifiBand.UNKNOWN &&
+            connectedBand != selectedBand
+        ) {
+            ChannelAnalyzer.analyze(
+                networks = scanResults,
+                band = connectedBand,
+                connected = connected
+            )
+        } else {
+            selectedBandAnalysis
         }
     }
 
@@ -501,5 +822,18 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
             elapsedSec < 3600 -> "Terakhir diperbarui: ${elapsedSec / 60} menit lalu"
             else -> "Terakhir diperbarui: ${elapsedSec / 3600} jam lalu"
         }
+    }
+
+    private data class InitialLoad(
+        val points: List<WalkTestPoint>,
+        val settings: AppSettings,
+        val before: OptimizationSnapshot?,
+        val supports6Ghz: Boolean
+    )
+
+    private companion object {
+        const val SIGNAL_POLL_INTERVAL_MS = 3_000L
+        const val SIGNAL_HISTORY_WINDOW_MS = 180_000L
+        const val WALK_PING_FRESHNESS_MS = 20_000L
     }
 }

@@ -124,7 +124,13 @@ object ChannelAnalyzer {
         interferingNetworks: List<ScannedWifiAp>,
         connected: ConnectedWifiInfo?
     ): ChannelAnalysisResult {
-        val rawScores = channels24Ghz.map { targetChannel ->
+        val channels = if (networksInBand.any { it.channel == 14 } || connected?.let { it.band == WifiBand.BAND_24_GHZ && it.channel == 14 } == true) {
+            (1..14).toList()
+        } else {
+            channels24Ghz
+        }
+
+        val rawScores = channels.map { targetChannel ->
             var load = 0.0
             var overlappingCount = 0
             var directCount = 0
@@ -133,7 +139,8 @@ object ChannelAnalyzer {
                 val factor = overlapFactor24Ghz(
                     targetChannel = targetChannel,
                     apChannel = ap.channel,
-                    apWidthMhz = ap.channelWidthMhz
+                    apWidthMhz = ap.channelWidthMhz,
+                    apCenterFreq0Mhz = ap.centerFreq0Mhz
                 )
                 if (factor > 0.0) {
                     overlappingCount++
@@ -230,7 +237,8 @@ object ChannelAnalyzer {
             band = WifiBand.BAND_24_GHZ,
             scores = scores,
             recommendedChannel = recommendedChannel,
-            connected = connectedInBand
+            connected = connectedInBand,
+            networksInBand = networksInBand
         )
         val preferredScores = scores.filter { it.channel in preferredNonOverlapping24Ghz }
         val allPreferredCrowded = preferredScores.isNotEmpty() &&
@@ -374,7 +382,8 @@ object ChannelAnalyzer {
             band = WifiBand.BAND_5_GHZ,
             scores = scores,
             recommendedChannel = recommendedChannel,
-            connected = connectedInBand
+            connected = connectedInBand,
+            networksInBand = networksInBand
         )
 
         return ChannelAnalysisResult(
@@ -441,7 +450,8 @@ object ChannelAnalyzer {
         }
 
         // Prefer PSC channels so clients can discover the network quickly.
-        // Fall back to every channel when the scan contains no PSC data.
+        // Hysteresis must evaluate only within the candidate pool so a non-PSC
+        // connected channel cannot pin the recommendation off PSC.
         val pscPool = rawScores.filter { it.first in psc6GhzChannels }
         val candidatePool = pscPool.ifEmpty { rawScores }
         val bestCandidate = candidatePool.minWithOrNull(
@@ -450,7 +460,7 @@ object ChannelAnalyzer {
                 .thenByDescending { it.first == connectedInBand?.channel }
                 .thenBy { it.first }
         )
-        val currentCandidate = rawScores.firstOrNull { it.first == connectedInBand?.channel }
+        val currentCandidate = candidatePool.firstOrNull { it.first == connectedInBand?.channel }
         val recommendedChannel = if (
             currentCandidate != null &&
             bestCandidate != null &&
@@ -458,23 +468,24 @@ object ChannelAnalyzer {
         ) {
             currentCandidate.first
         } else {
-            bestCandidate?.first ?: 1
+            bestCandidate?.first ?: 5
         }
 
         // 6 GHz has 59 possible 20 MHz channels. Keep the chart readable by showing
-        // detected channels plus the recommendation, capped at 20 bars.
+        // detected channels plus both recommended and connected channels, capped at 20 bars.
         val detected = networksInBand.map { it.channel }.distinct()
         val displaySet = (detected + listOfNotNull(recommendedChannel, connectedInBand?.channel))
             .distinct()
         val displayChannels = if (displaySet.size <= 20) {
             displaySet.sorted()
         } else {
+            val pinned = listOfNotNull(recommendedChannel, connectedInBand?.channel).distinct()
             val kept = rawScores
-                .filter { it.first in displaySet }
+                .filter { it.first in displaySet && it.first !in pinned }
                 .sortedByDescending { it.second }
-                .take(19)
+                .take((20 - pinned.size).coerceAtLeast(0))
                 .map { it.first }
-            (kept + listOfNotNull(recommendedChannel)).distinct().sorted()
+            (kept + pinned).distinct().sorted()
         }
 
         val scores = rawScores
@@ -514,13 +525,30 @@ object ChannelAnalyzer {
             )
         }
 
+        val baseWarnings = buildWarnings(
+            band = WifiBand.BAND_6_GHZ,
+            scores = scores,
+            recommendedChannel = recommendedChannel,
+            connected = connectedInBand,
+            networksInBand = networksInBand
+        )
+        val warnings = if (connectedInBand != null && !isPsc6GhzChannel(connectedInBand.channel)) {
+            baseWarnings + ConfigWarning(
+                title = "Channel 6 GHz Non-PSC Terdeteksi",
+                message = "Router berada di Channel ${connectedInBand.channel} (non-PSC). Perangkat Wi-Fi 6E/7 lebih cepat menemukan jaringan di channel PSC (mis. Ch $recommendedChannel).",
+                severity = SignalQuality.MODERATE
+            )
+        } else {
+            baseWarnings
+        }
+
         return ChannelAnalysisResult(
             band = WifiBand.BAND_6_GHZ,
             scores = scores,
             recommendedChannel = recommendedChannel,
             recommendationTitle = recommendationTitle,
             recommendationReason = recommendationReason,
-            warnings = emptyList(),
+            warnings = warnings,
             networksInBand = networksInBand
         )
     }
@@ -557,7 +585,8 @@ object ChannelAnalyzer {
         band: WifiBand,
         scores: List<ChannelScore>,
         recommendedChannel: Int?,
-        connected: ConnectedWifiInfo?
+        connected: ConnectedWifiInfo?,
+        networksInBand: List<ScannedWifiAp>
     ): List<ConfigWarning> {
         if (connected == null) return emptyList()
         val warnings = mutableListOf<ConfigWarning>()
@@ -584,6 +613,38 @@ object ChannelAnalyzer {
             )
         }
 
+        if (connected.securityType == "Open" || connected.securityType == "WEP") {
+            warnings += ConfigWarning(
+                title = "Keamanan Wi-Fi Lemah (${connected.securityType})",
+                message = "Jaringan ini memakai keamanan ${connected.securityType} yang mudah disadap. Disarankan mengaktifkan WPA2 atau WPA3 di setelan router.",
+                severity = SignalQuality.WEAK
+            )
+        } else if (connected.securityType == "WPA") {
+            warnings += ConfigWarning(
+                title = "Enkripsi Wi-Fi Usang (WPA)",
+                message = "Protokol WPA generasi lama lebih rentan dibanding WPA2/WPA3. Jika router mendukung, perbarui ke WPA2 atau WPA3.",
+                severity = SignalQuality.MODERATE
+            )
+        }
+
+        val isEncrypted = connected.securityType.contains("WPA", ignoreCase = true) ||
+            connected.securityType.contains("OWE", ignoreCase = true)
+        val hasOpenClone = isEncrypted &&
+            !connected.ssid.startsWith("Wi-Fi Terhubung") &&
+            connected.ssid != "(SSID Tersembunyi)" &&
+            networksInBand.any {
+                !it.isConnected &&
+                    it.ssid.equals(connected.ssid, ignoreCase = true) &&
+                    it.securityType == "Open"
+            }
+        if (hasOpenClone) {
+            warnings += ConfigWarning(
+                title = "Jaringan Duplikat Tanpa Sandi Terdeteksi",
+                message = "Ada titik akses lain bernama '${connected.ssid}' tanpa kata sandi (Open). Waspada potensi hotspot tiruan—jangan hubungkan perangkat ke versi tanpa sandi.",
+                severity = SignalQuality.WEAK
+            )
+        }
+
         return warnings
     }
 
@@ -595,8 +656,20 @@ object ChannelAnalyzer {
     internal fun overlapFactor24Ghz(
         targetChannel: Int,
         apChannel: Int,
-        apWidthMhz: Int
+        apWidthMhz: Int,
+        apCenterFreq0Mhz: Int = 0
     ): Double {
+        if (apWidthMhz >= 40 && apCenterFreq0Mhz in 2412..2472) {
+            val center = (apCenterFreq0Mhz - 2412) / 5.0 + 1.0
+            val distance = abs(targetChannel - center)
+            return when {
+                distance <= 2.0 -> 1.0
+                distance <= 3.0 -> 0.85
+                distance <= 4.0 -> 0.55
+                distance <= 5.0 -> 0.25
+                else -> 0.0
+            }
+        }
         val distance = abs(targetChannel - apChannel)
         return if (apWidthMhz >= 40) {
             when (distance) {
@@ -636,19 +709,23 @@ object ChannelAnalyzer {
         apWidthMhz: Int
     ): Double {
         if (targetChannel == apChannel) return 1.0
-        val distance = abs(targetChannel - apChannel)
-        val blockSpan = when {
-            apWidthMhz >= 320 -> 64
-            apWidthMhz >= 160 -> 32
-            apWidthMhz >= 80 -> 16
-            apWidthMhz >= 40 -> 8
-            else -> 4
+        val targetOnGrid = targetChannel >= 1 && (targetChannel - 1) % 4 == 0
+        val apOnGrid = apChannel >= 1 && (apChannel - 1) % 4 == 0
+        if (targetOnGrid && apOnGrid) {
+            val targetIdx = (targetChannel - 1) / 4
+            val apIdx = (apChannel - 1) / 4
+            val blockSize = when {
+                apWidthMhz >= 320 -> 16
+                apWidthMhz >= 160 -> 8
+                apWidthMhz >= 80 -> 4
+                apWidthMhz >= 40 -> 2
+                else -> 1
+            }
+            if (blockSize > 1 && targetIdx / blockSize == apIdx / blockSize) {
+                return 0.90
+            }
         }
-        return when {
-            distance <= 4 -> 0.55
-            distance <= blockSpan -> 0.25
-            else -> 0.0
-        }
+        return if (abs(targetChannel - apChannel) <= 4) 0.10 else 0.0
     }
 
     private fun bonded5GhzChannels(primaryChannel: Int, widthMhz: Int): Set<Int> {
@@ -658,7 +735,8 @@ object ChannelAnalyzer {
             setOf(100, 104, 108, 112),
             setOf(116, 120, 124, 128),
             setOf(132, 136, 140, 144),
-            setOf(149, 153, 157, 161)
+            setOf(149, 153, 157, 161),
+            setOf(165, 169, 173, 177)
         )
         val blocks40 = listOf(
             setOf(36, 40), setOf(44, 48),
@@ -666,12 +744,14 @@ object ChannelAnalyzer {
             setOf(100, 104), setOf(108, 112),
             setOf(116, 120), setOf(124, 128),
             setOf(132, 136), setOf(140, 144),
-            setOf(149, 153), setOf(157, 161)
+            setOf(149, 153), setOf(157, 161),
+            setOf(165, 169), setOf(173, 177)
         )
         return when {
             widthMhz >= 160 -> when (primaryChannel) {
                 in 36..64 -> (36..64 step 4).toSet()
                 in 100..128 -> (100..128 step 4).toSet()
+                in 149..177 -> (149..177 step 4).toSet()
                 else -> blocks80.firstOrNull { primaryChannel in it } ?: setOf(primaryChannel)
             }
             widthMhz >= 80 -> blocks80.firstOrNull { primaryChannel in it } ?: setOf(primaryChannel)

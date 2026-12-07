@@ -1,5 +1,6 @@
 package com.airwave.wifianalyzer.data
 
+import android.net.Network
 import com.airwave.wifianalyzer.domain.LatencyStatsCalculator
 import com.airwave.wifianalyzer.domain.model.LatencyProbeResult
 import kotlinx.coroutines.CancellationException
@@ -10,8 +11,12 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.net.ConnectException
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.Locale
 
 data class LatencyTestProgress(
     val stepLabel: String,
@@ -19,13 +24,24 @@ data class LatencyTestProgress(
     val totalSteps: Int
 )
 
+private enum class GatewayProbeMode {
+    AUTO,
+    ICMP,
+    TCP_80,
+    TCP_53,
+    TCP_443,
+    BLOCKED
+}
+
 class NetworkHealthTester {
 
-    private val pingTimeRegex = Regex("""time[=<]\s*([\d.]+)\s*ms""")
+    private val pingTimeRegex = Regex("""time[=<]\s*([\d.,]+)\s*ms""")
     private val publicTargets = listOf("1.1.1.1", "9.9.9.9")
 
     suspend fun runTest(
         gatewayIp: String?,
+        wifiNetwork: Network? = null,
+        customTarget: String? = null,
         onProgress: (LatencyTestProgress) -> Unit
     ): LatencyProbeResult = withContext(Dispatchers.IO) {
         val gwSamplesCount = if (!gatewayIp.isNullOrBlank()) 5 else 0
@@ -35,8 +51,15 @@ class NetworkHealthTester {
 
         val gwSamples = mutableListOf<Double?>()
         if (!gatewayIp.isNullOrBlank()) {
+            var mode = GatewayProbeMode.AUTO
+            var consecutiveFailures = 0
             repeat(gwSamplesCount) { idx ->
                 currentCoroutineContext().ensureActive()
+                if (mode == GatewayProbeMode.BLOCKED) {
+                    gwSamples += null
+                    step++
+                    return@repeat
+                }
                 onProgress(
                     LatencyTestProgress(
                         stepLabel = "Menguji router ($gatewayIp) ${idx + 1}/$gwSamplesCount…",
@@ -44,14 +67,32 @@ class NetworkHealthTester {
                         totalSteps = totalSteps
                     )
                 )
-                gwSamples += probeGateway(gatewayIp)
+                val (rtt, nextMode) = probeGatewayWithMode(gatewayIp, wifiNetwork, mode)
+                if (rtt != null) {
+                    consecutiveFailures = 0
+                    mode = nextMode
+                } else {
+                    consecutiveFailures++
+                    if (consecutiveFailures >= 2) {
+                        mode = GatewayProbeMode.BLOCKED
+                    }
+                }
+                gwSamples += rtt
                 step++
-                delay(80L)
+                if (mode != GatewayProbeMode.BLOCKED) {
+                    delay(80L)
+                }
             }
         }
 
-        // Choose responsive public DNS target (1.1.1.1 first, fallback 9.9.9.9)
-        var activeTarget = publicTargets.first()
+        val sanitizedCustom = customTarget?.trim()?.takeIf { it.isNotBlank() }
+        val candidateHosts = buildList {
+            if (sanitizedCustom != null) add(sanitizedCustom)
+            publicTargets.forEach { if (it != sanitizedCustom) add(it) }
+        }
+
+        var activeTarget = candidateHosts.first()
+        var activePort = 443
         val inetSamples = mutableListOf<Double?>()
 
         repeat(inetSamplesCount) { idx ->
@@ -63,18 +104,52 @@ class NetworkHealthTester {
                     totalSteps = totalSteps
                 )
             )
-            var rtt = tcpConnectRttMs(activeTarget, 53, timeoutMs = 1500)
-            if (idx == 0 && rtt == null) {
-                val fallback = publicTargets[1]
-                val fallbackRtt = tcpConnectRttMs(fallback, 53, timeoutMs = 1500)
-                if (fallbackRtt != null) {
-                    activeTarget = fallback
-                    rtt = fallbackRtt
+            var rtt: Double?
+            if (idx == 0) {
+                rtt = null
+                outer@ for (host in candidateHosts) {
+                    for (port in listOf(443, 53)) {
+                        currentCoroutineContext().ensureActive()
+                        val attempt = tcpConnectRttMs(
+                            host = host,
+                            port = port,
+                            timeoutMs = 1500,
+                            wifiNetwork = wifiNetwork,
+                            acceptConnectionRefused = false
+                        )
+                        if (attempt != null) {
+                            activeTarget = host
+                            activePort = port
+                            rtt = attempt
+                            break@outer
+                        }
+                    }
                 }
+            } else {
+                rtt = tcpConnectRttMs(
+                    host = activeTarget,
+                    port = activePort,
+                    timeoutMs = 1500,
+                    wifiNetwork = wifiNetwork,
+                    acceptConnectionRefused = false
+                )
             }
             inetSamples += rtt
             step++
             delay(80L)
+        }
+
+        val dnsLookupMs = if (inetSamples.any { it != null }) {
+            onProgress(
+                LatencyTestProgress(
+                    stepLabel = "Mengukur kecepatan DNS…",
+                    completedSteps = totalSteps,
+                    totalSteps = totalSteps
+                )
+            )
+            measureDnsLookupMs(wifiNetwork)
+        } else {
+            null
         }
 
         onProgress(
@@ -89,21 +164,79 @@ class NetworkHealthTester {
             gatewaySamplesMs = gwSamples,
             internetSamplesMs = inetSamples,
             dnsTarget = activeTarget,
-            timestampMillis = System.currentTimeMillis()
+            timestampMillis = System.currentTimeMillis(),
+            dnsLookupMs = dnsLookupMs
         )
     }
 
-    private suspend fun probeGateway(gatewayIp: String): Double? {
-        val icmp = systemPingMs(gatewayIp)
-        if (icmp != null) return icmp
-
-        for (port in listOf(80, 53, 443)) {
+    suspend fun quickGatewayPing(
+        gatewayIp: String,
+        wifiNetwork: Network? = null
+    ): Double? = withContext(Dispatchers.IO) {
+        val samples = mutableListOf<Double?>()
+        var mode = GatewayProbeMode.AUTO
+        var consecutiveFailures = 0
+        repeat(3) {
             currentCoroutineContext().ensureActive()
-            val tcp = tcpConnectRttMs(gatewayIp, port, timeoutMs = 900)
-            if (tcp != null) return tcp
+            if (mode == GatewayProbeMode.BLOCKED) return@repeat
+            val (rtt, nextMode) = probeGatewayWithMode(gatewayIp, wifiNetwork, mode)
+            if (rtt != null) {
+                consecutiveFailures = 0
+                mode = nextMode
+            } else {
+                consecutiveFailures++
+                if (consecutiveFailures >= 2) {
+                    mode = GatewayProbeMode.BLOCKED
+                }
+            }
+            samples += rtt
+            if (mode != GatewayProbeMode.BLOCKED) delay(60L)
         }
-        return null
+        samples.filterNotNull().takeIf { it.isNotEmpty() }?.average()
     }
+
+    private suspend fun probeGatewayWithMode(
+        gatewayIp: String,
+        wifiNetwork: Network?,
+        mode: GatewayProbeMode
+    ): Pair<Double?, GatewayProbeMode> {
+        return when (mode) {
+            GatewayProbeMode.BLOCKED -> null to GatewayProbeMode.BLOCKED
+            GatewayProbeMode.ICMP -> systemPingMs(gatewayIp) to GatewayProbeMode.ICMP
+            GatewayProbeMode.TCP_80 -> tcpConnectRttMs(gatewayIp, 80, 600, wifiNetwork, acceptConnectionRefused = true) to GatewayProbeMode.TCP_80
+            GatewayProbeMode.TCP_53 -> tcpConnectRttMs(gatewayIp, 53, 600, wifiNetwork, acceptConnectionRefused = true) to GatewayProbeMode.TCP_53
+            GatewayProbeMode.TCP_443 -> tcpConnectRttMs(gatewayIp, 443, 600, wifiNetwork, acceptConnectionRefused = true) to GatewayProbeMode.TCP_443
+            GatewayProbeMode.AUTO -> {
+                val icmp = systemPingMs(gatewayIp)
+                if (icmp != null) return icmp to GatewayProbeMode.ICMP
+
+                val ports = listOf(
+                    80 to GatewayProbeMode.TCP_80,
+                    53 to GatewayProbeMode.TCP_53,
+                    443 to GatewayProbeMode.TCP_443
+                )
+                for ((port, portMode) in ports) {
+                    currentCoroutineContext().ensureActive()
+                    val tcp = tcpConnectRttMs(gatewayIp, port, 600, wifiNetwork, acceptConnectionRefused = true)
+                    if (tcp != null) return tcp to portMode
+                }
+                null to GatewayProbeMode.AUTO
+            }
+        }
+    }
+
+    private suspend fun measureDnsLookupMs(wifiNetwork: Network?): Double? =
+        withTimeoutOrNull(2_000L) {
+            runCatching {
+                val startNs = System.nanoTime()
+                if (wifiNetwork != null) {
+                    wifiNetwork.getByName("cloudflare.com")
+                } else {
+                    InetAddress.getByName("cloudflare.com")
+                }
+                (System.nanoTime() - startNs) / 1_000_000.0
+            }.getOrNull()
+        }
 
     private suspend fun systemPingMs(host: String): Double? {
         var process: Process? = null
@@ -121,7 +254,11 @@ class NetworkHealthTester {
             val output = process.inputStream.bufferedReader().use { it.readText() }
             val exitCode = process.waitFor()
             if (exitCode == 0) {
-                pingTimeRegex.find(output)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                pingTimeRegex.find(output)
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.replace(',', '.')
+                    ?.toDoubleOrNull()
             } else {
                 null
             }
@@ -135,9 +272,18 @@ class NetworkHealthTester {
         }
     }
 
-    private suspend fun tcpConnectRttMs(host: String, port: Int, timeoutMs: Int): Double? {
-        val socket = Socket()
+    private suspend fun tcpConnectRttMs(
+        host: String,
+        port: Int,
+        timeoutMs: Int,
+        wifiNetwork: Network?,
+        acceptConnectionRefused: Boolean
+    ): Double? {
+        val socket = runCatching {
+            wifiNetwork?.socketFactory?.createSocket() ?: Socket()
+        }.getOrElse { Socket() }
         var closeOnCancel: DisposableHandle? = null
+        val startNs = System.nanoTime()
         return try {
             currentCoroutineContext().ensureActive()
             // Socket.connect is blocking and ignores coroutine cancellation;
@@ -145,12 +291,23 @@ class NetworkHealthTester {
             closeOnCancel = currentCoroutineContext()[Job]?.invokeOnCompletion {
                 runCatching { socket.close() }
             }
-            val startNs = System.nanoTime()
             socket.connect(InetSocketAddress(host, port), timeoutMs)
             val elapsedNs = System.nanoTime() - startNs
             elapsedNs / 1_000_000.0
         } catch (ce: CancellationException) {
             throw ce
+        } catch (e: ConnectException) {
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+            val msg = e.message?.lowercase(Locale.ROOT).orEmpty()
+            val unreachable = msg.contains("unreachable") ||
+                msg.contains("no route") ||
+                msg.contains("enetunreach") ||
+                msg.contains("ehostunreach")
+            if (acceptConnectionRefused && !unreachable && elapsedMs < 150.0) {
+                elapsedMs
+            } else {
+                null
+            }
         } catch (_: Throwable) {
             null
         } finally {

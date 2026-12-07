@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.airwave.wifianalyzer.domain.ChannelUtils
 import com.airwave.wifianalyzer.domain.model.SignalSample
 import com.airwave.wifianalyzer.ui.theme.LocalSemanticColors
 
@@ -32,7 +33,8 @@ fun SignalHistoryChart(
     val semantic = LocalSemanticColors.current
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val lineColor = semantic.good
+    val latestRssi = samples.lastOrNull()?.rssiDbm ?: -60
+    val lineColor = semantic.colorFor(ChannelUtils.rssiToQuality(latestRssi))
     val textMeasurer = rememberTextMeasurer()
     val axisStyle = remember(labelColor) {
         TextStyle(
@@ -41,15 +43,23 @@ fun SignalHistoryChart(
             fontFamily = FontFamily.Monospace
         )
     }
-    val description = remember(samples) {
-        if (samples.size < 2) {
+    val visibleSamples = remember(samples) {
+        if (samples.isEmpty()) {
+            emptyList()
+        } else {
+            val cutoff = samples.last().timestampMillis - 180_000L
+            samples.filter { it.timestampMillis >= cutoff }
+        }
+    }
+    val description = remember(visibleSamples) {
+        if (visibleSamples.size < 2) {
             "Grafik riwayat sinyal. Menunggu sampel sinyal."
         } else {
-            val first = samples.first().rssiDbm
-            val last = samples.last().rssiDbm
-            val lowest = samples.minOf { it.rssiDbm }
-            val highest = samples.maxOf { it.rssiDbm }
-            "Grafik riwayat sinyal dari ${samples.size} sampel. " +
+            val first = visibleSamples.first().rssiDbm
+            val last = visibleSamples.last().rssiDbm
+            val lowest = visibleSamples.minOf { it.rssiDbm }
+            val highest = visibleSamples.maxOf { it.rssiDbm }
+            "Grafik riwayat sinyal dari ${visibleSamples.size} sampel. " +
                 "Awal $first dBm, terakhir $last dBm, terendah $lowest dBm, tertinggi $highest dBm."
         }
     }
@@ -57,13 +67,14 @@ fun SignalHistoryChart(
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(92.dp)
+            .height(106.dp)
             .semantics { contentDescription = description }
     ) {
+        val sampleTimeMeasured = textMeasurer.measure("Kini", axisStyle)
         val leftPad = 34.dp.toPx()
         val rightPad = 8.dp.toPx()
         val topPad = 6.dp.toPx()
-        val bottomPad = 6.dp.toPx()
+        val bottomPad = (sampleTimeMeasured.size.height + 6.dp.toPx()).coerceAtLeast(18.dp.toPx())
         val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
         val plotH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
         val minDbm = -95f
@@ -72,6 +83,18 @@ fun SignalHistoryChart(
         fun dbmToY(dbm: Int): Float {
             val norm = ((dbm.coerceIn(-95, -30) - minDbm) / (maxDbm - minDbm))
             return topPad + plotH * (1f - norm)
+        }
+
+        // Semantic threshold reference lines (-65 GOOD / -75 MODERATE)
+        listOf(-65 to semantic.good.copy(alpha = 0.25f), -75 to semantic.weak.copy(alpha = 0.25f)).forEach { (dbm, tint) ->
+            val y = dbmToY(dbm)
+            drawLine(
+                color = tint,
+                start = Offset(leftPad, y),
+                end = Offset(size.width - rightPad, y),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(2f, 4f), 0f)
+            )
         }
 
         listOf(-90, -70, -50).forEach { dbm ->
@@ -90,7 +113,7 @@ fun SignalHistoryChart(
             )
         }
 
-        if (samples.size < 2) {
+        if (visibleSamples.size < 2) {
             val measured = textMeasurer.measure("Menunggu sampel sinyal…", axisStyle)
             drawText(
                 textLayoutResult = measured,
@@ -102,9 +125,17 @@ fun SignalHistoryChart(
             return@Canvas
         }
 
-        val stepX = plotW / (samples.size - 1).toFloat()
-        val points = samples.mapIndexed { index, sample ->
-            Offset(leftPad + stepX * index, dbmToY(sample.rssiDbm))
+        val startMs = visibleSamples.first().timestampMillis
+        val endMs = visibleSamples.last().timestampMillis
+        val spanMs = (endMs - startMs).coerceAtLeast(1L)
+
+        val points = visibleSamples.mapIndexed { index, sample ->
+            val fraction = if (endMs > startMs) {
+                ((sample.timestampMillis - startMs).toFloat() / spanMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                index.toFloat() / (visibleSamples.size - 1).toFloat()
+            }
+            Offset(leftPad + plotW * fraction, dbmToY(sample.rssiDbm))
         }
 
         val linePath = Path().apply {
@@ -132,5 +163,22 @@ fun SignalHistoryChart(
             style = Stroke(width = 1.8.dp.toPx())
         )
         drawCircle(color = lineColor, radius = 2.6.dp.toPx(), center = points.last())
+
+        val spanSec = (spanMs / 1000L).coerceAtLeast(1L)
+        val startLabel = if (spanSec >= 60L) {
+            "-${(spanSec / 60L).coerceAtMost(3L)}m"
+        } else {
+            "-${spanSec}d"
+        }
+        val startMeasured = textMeasurer.measure(startLabel, axisStyle)
+        val labelY = topPad + plotH + 4.dp.toPx()
+        drawText(
+            textLayoutResult = startMeasured,
+            topLeft = Offset(leftPad, labelY)
+        )
+        drawText(
+            textLayoutResult = sampleTimeMeasured,
+            topLeft = Offset(size.width - rightPad - sampleTimeMeasured.size.width, labelY)
+        )
     }
 }

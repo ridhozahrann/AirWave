@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -20,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.airwave.wifianalyzer.domain.model.AppUpdateInfo
 import com.airwave.wifianalyzer.ui.theme.LocalSemanticColors
@@ -28,8 +30,10 @@ import com.airwave.wifianalyzer.ui.theme.LocalSemanticColors
 fun UpdateAvailableBanner(
     info: AppUpdateInfo,
     isDownloading: Boolean,
+    progressPercent: Int?,
     message: String?,
     onDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
     onOpenRelease: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -55,17 +59,55 @@ fun UpdateAvailableBanner(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                if (info.notes.isNotBlank() && !isDownloading) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = info.notes.trim(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        if (isDownloading) {
+            Spacer(modifier = Modifier.height(8.dp))
+            if (progressPercent != null && progressPercent > 0) {
+                LinearProgressIndicator(
+                    progress = { (progressPercent / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                )
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = onDownload,
-                enabled = !isDownloading,
-                shape = RoundedCornerShape(8.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text(if (isDownloading) "Mengunduh…" else "Unduh & Pasang")
+            if (isDownloading) {
+                OutlinedButton(
+                    onClick = onCancelDownload,
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("Batalkan")
+                }
+            } else {
+                Button(
+                    onClick = onDownload,
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("Unduh & Pasang")
+                }
             }
             OutlinedButton(
                 onClick = onOpenRelease,

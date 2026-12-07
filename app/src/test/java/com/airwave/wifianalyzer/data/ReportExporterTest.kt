@@ -31,4 +31,10 @@ class ReportExporterTest {
     fun `formula guard still quotes values containing separators`() {
         assertEquals("\"'=A1,B2\"", ReportExporter.escapeCell("=A1,B2"))
     }
+
+    @Test
+    fun `leading whitespace before formula prefix is also neutralised`() {
+        assertEquals("' =SUM(A1:A2)", ReportExporter.escapeCell(" =SUM(A1:A2)"))
+        assertEquals("'  +cmd", ReportExporter.escapeCell("  +cmd"))
+    }
 }

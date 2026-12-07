@@ -1,9 +1,12 @@
 package com.airwave.wifianalyzer.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,21 +25,33 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -47,15 +62,20 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.airwave.wifianalyzer.BuildConfig
 import com.airwave.wifianalyzer.data.LatencyTestProgress
 import com.airwave.wifianalyzer.domain.ChannelUtils
+import com.airwave.wifianalyzer.domain.LatencyThresholds
+import com.airwave.wifianalyzer.domain.OuiLookup
 import com.airwave.wifianalyzer.domain.PlainLanguageAdvisor
+import com.airwave.wifianalyzer.domain.model.ChannelAnalysisResult
 import com.airwave.wifianalyzer.domain.model.ConnectedWifiInfo
 import com.airwave.wifianalyzer.domain.model.LatencyProbeResult
 import com.airwave.wifianalyzer.domain.model.LocationPermissionLevel
+import com.airwave.wifianalyzer.domain.model.OptimizationSnapshot
 import com.airwave.wifianalyzer.domain.model.PlainExplanation
 import com.airwave.wifianalyzer.domain.model.SignalQuality
+import com.airwave.wifianalyzer.domain.model.SignalSample
+import com.airwave.wifianalyzer.domain.model.UnifiedDiagnosis
 import com.airwave.wifianalyzer.domain.model.WifiBand
 import com.airwave.wifianalyzer.ui.AirWaveUiState
 import com.airwave.wifianalyzer.ui.components.AirWaveIcons
@@ -67,7 +87,6 @@ import com.airwave.wifianalyzer.ui.components.PreciseLocationCard
 import com.airwave.wifianalyzer.ui.components.SectionEyebrow
 import com.airwave.wifianalyzer.ui.components.SignalHistoryChart
 import com.airwave.wifianalyzer.ui.components.UpdateAvailableBanner
-import com.airwave.wifianalyzer.ui.components.UpdateCheckCard
 import com.airwave.wifianalyzer.ui.components.WifiDisabledCard
 import com.airwave.wifianalyzer.ui.theme.LocalSemanticColors
 import com.airwave.wifianalyzer.ui.theme.monoTabular
@@ -86,16 +105,18 @@ fun StatusScreen(
     onOpenLocationSettings: () -> Unit,
     onOpenWifiSettings: () -> Unit,
     onOpenRouterAdmin: () -> Unit,
-    onExportCsv: () -> Unit,
-    onOpenWalkTest: () -> Unit,
-    onCheckForUpdates: () -> Unit,
+    onCopyText: (String, String) -> Unit,
+    onShareTextSummary: () -> Unit,
+    onSaveBeforeSnapshot: () -> Unit,
+    onClearBeforeSnapshot: () -> Unit,
     onDownloadUpdate: () -> Unit,
+    onCancelUpdateDownload: () -> Unit,
     onOpenReleasePage: () -> Unit,
-    onDismissActionMessage: () -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val semantic = LocalSemanticColors.current
+    var showSignalFinder by remember { mutableStateOf(false) }
 
     PullToRefreshBox(
         isRefreshing = state.isScanning,
@@ -107,186 +128,184 @@ fun StatusScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-        when (state.locationPermissionLevel) {
-            LocationPermissionLevel.NONE -> item {
-                LocationPermissionCard(
-                    onRequestPermission = onRequestPermission,
-                    onOpenAppSettings = onOpenAppSettings
-                )
-            }
-            LocationPermissionLevel.COARSE_ONLY -> item {
-                PreciseLocationCard(
-                    onRequestPermission = onRequestPermission,
-                    onOpenAppSettings = onOpenAppSettings
-                )
-            }
-            LocationPermissionLevel.FINE -> {
-                if (!state.isLocationEnabled) {
-                    item {
-                        LocationServiceOffBanner(onOpenLocationSettings = onOpenLocationSettings)
-                    }
-                }
-            }
-        }
-
-        state.updateInfo?.let { info ->
-            item {
-                UpdateAvailableBanner(
-                    info = info,
-                    isDownloading = state.isDownloadingUpdate,
-                    message = state.updateMessage,
-                    onDownload = onDownloadUpdate,
-                    onOpenRelease = onOpenReleasePage
-                )
-            }
-        }
-
-        state.actionMessage?.let { message ->
-            item {
-                LeftAccentStrip(
-                    accentColor = semantic.moderate,
-                    onClick = onDismissActionMessage
-                ) {
-                    Text(
-                        text = "Pemberitahuan",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = semantic.moderate
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Ketuk untuk menutup.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+            when (state.locationPermissionLevel) {
+                LocationPermissionLevel.NONE -> item {
+                    LocationPermissionCard(
+                        onRequestPermission = onRequestPermission,
+                        onOpenAppSettings = onOpenAppSettings
                     )
                 }
-            }
-        }
-
-        val connected = state.connected
-        if (!state.isWifiEnabled) {
-            item {
-                WifiDisabledCard(onOpenWifiSettings = onOpenWifiSettings)
-            }
-        } else if (connected == null) {
-            item {
-                LeftAccentStrip(accentColor = semantic.moderate) {
-                    Text(
-                        text = "Wi-Fi aktif, detail jaringan belum terbaca",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                LocationPermissionLevel.COARSE_ONLY -> item {
+                    PreciseLocationCard(
+                        onRequestPermission = onRequestPermission,
+                        onOpenAppSettings = onOpenAppSettings
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (state.locationPermissionLevel != LocationPermissionLevel.FINE) {
-                            "Android membutuhkan izin lokasi presisi untuk membaca SSID dan kekuatan sinyal. Aktifkan izin presisi lalu coba lagi."
-                        } else {
-                            "Pastikan HP sudah terhubung ke salah satu jaringan Wi-Fi, lalu tarik halaman ini ke bawah atau buka Pengaturan Wi-Fi."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = if (state.locationPermissionLevel != LocationPermissionLevel.FINE) {
-                                onRequestPermission
-                            } else {
-                                onOpenWifiSettings
-                            },
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                if (state.locationPermissionLevel != LocationPermissionLevel.FINE) {
-                                    "Aktifkan Izin"
-                                } else {
-                                    "Buka Wi-Fi"
-                                }
-                            )
+                }
+                LocationPermissionLevel.FINE -> {
+                    if (!state.isLocationEnabled) {
+                        item {
+                            LocationServiceOffBanner(onOpenLocationSettings = onOpenLocationSettings)
                         }
                     }
                 }
             }
-        } else {
-            item {
-                SignalHeroStage(
-                    connected = connected,
-                    onExplain = onExplain
-                )
+
+            state.updateInfo?.let { info ->
+                item {
+                    UpdateAvailableBanner(
+                        info = info,
+                        isDownloading = state.isDownloadingUpdate,
+                        progressPercent = state.downloadProgressPercent,
+                        message = state.updateMessage,
+                        onDownload = onDownloadUpdate,
+                        onCancelDownload = onCancelUpdateDownload,
+                        onOpenRelease = onOpenReleasePage
+                    )
+                }
             }
 
-            if (state.signalHistory.size >= 2) {
+            val connected = state.connected
+            if (!state.isWifiEnabled) {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SectionEyebrow(text = "Riwayat Sinyal · 3 Menit Terakhir")
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                SignalHistoryChart(samples = state.signalHistory)
-                                Spacer(modifier = Modifier.height(4.dp))
+                    WifiDisabledCard(onOpenWifiSettings = onOpenWifiSettings)
+                }
+            } else if (connected == null) {
+                item {
+                    LeftAccentStrip(accentColor = semantic.moderate) {
+                        Text(
+                            text = "Wi-Fi aktif, detail jaringan belum terbaca",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (state.locationPermissionLevel != LocationPermissionLevel.FINE) {
+                                "Android membutuhkan izin lokasi presisi untuk membaca SSID dan kekuatan sinyal. Aktifkan izin presisi lalu coba lagi."
+                            } else {
+                                "Pastikan HP sudah terhubung ke salah satu jaringan Wi-Fi, lalu tarik halaman ini ke bawah atau buka Pengaturan Wi-Fi."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = if (state.locationPermissionLevel != LocationPermissionLevel.FINE) {
+                                    onRequestPermission
+                                } else {
+                                    onOpenWifiSettings
+                                },
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
                                 Text(
-                                    text = "Garis turun tajam berarti sinyal melemah saat Anda berpindah posisi.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    if (state.locationPermissionLevel != LocationPermissionLevel.FINE) {
+                                        "Aktifkan Izin"
+                                    } else {
+                                        "Buka Wi-Fi"
+                                    }
                                 )
                             }
                         }
                     }
                 }
-            }
-
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionEyebrow(text = "Telemetri Jaringan")
-                    NetworkTelemetryGrid(
+            } else {
+                item {
+                    SignalHeroStage(
                         connected = connected,
                         onExplain = onExplain
                     )
                 }
-            }
 
-            item {
-                QuickActionsRow(
-                    walkTestCount = state.walkTestPoints.size,
-                    onOpenRouterAdmin = onOpenRouterAdmin,
-                    onExportCsv = onExportCsv,
-                    onOpenWalkTest = onOpenWalkTest
-                )
-            }
+                state.unifiedDiagnosis?.let { diag ->
+                    item {
+                        UnifiedDiagnosisCard(diagnosis = diag)
+                    }
+                }
 
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionEyebrow(text = "Kesehatan Koneksi")
-                    HealthTestPanel(
-                        isRunning = state.isTestingLatency,
-                        progress = state.latencyProgress,
-                        result = state.latencyResult,
-                        gatewayIp = connected.gatewayIp,
-                        onRunTest = onRunLatencyTest,
-                        onCancelTest = onCancelLatencyTest,
-                        onExplain = onExplain
+                if (state.signalHistory.size >= 2) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SectionEyebrow(text = "Riwayat Sinyal · 3 Menit Terakhir")
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    SignalHistoryChart(samples = state.signalHistory)
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "Garis turun tajam berarti sinyal melemah saat Anda berpindah posisi.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    BeforeAfterCard(
+                        connected = connected,
+                        analysis = state.selectedBandAnalysis,
+                        scanResults = state.scanResults,
+                        latencyResult = state.latencyResult,
+                        before = state.beforeSnapshot,
+                        onSaveBefore = onSaveBeforeSnapshot,
+                        onClearBefore = onClearBeforeSnapshot
                     )
+                }
+
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionEyebrow(text = "Telemetri Jaringan")
+                        NetworkTelemetryGrid(
+                            connected = connected,
+                            onExplain = onExplain,
+                            onCopyText = onCopyText
+                        )
+                    }
+                }
+
+                item {
+                    QuickActionsRow(
+                        hasGatewayIp = !connected.gatewayIp.isNullOrBlank(),
+                        onOpenRouterAdmin = onOpenRouterAdmin,
+                        onCopyGatewayIp = {
+                            connected.gatewayIp?.let { onCopyText("IP Router", it) }
+                        },
+                        onOpenSignalFinder = { showSignalFinder = true },
+                        onShareTextSummary = onShareTextSummary
+                    )
+                }
+
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionEyebrow(text = "Kesehatan Koneksi")
+                        HealthTestPanel(
+                            isRunning = state.isTestingLatency,
+                            progress = state.latencyProgress,
+                            result = state.latencyResult,
+                            gatewayIp = connected.gatewayIp,
+                            customTarget = state.settings.customPingHost,
+                            onRunTest = onRunLatencyTest,
+                            onCancelTest = onCancelLatencyTest,
+                            onExplain = onExplain
+                        )
+                    }
                 }
             }
         }
+    }
 
-            item {
-                UpdateCheckCard(
-                    versionName = BuildConfig.VERSION_NAME,
-                    message = if (state.updateInfo == null) state.updateMessage else null,
-                    isChecking = state.isCheckingUpdate,
-                    onCheck = onCheckForUpdates
-                )
-            }
-        }
+    val connectedForFinder = state.connected
+    if (showSignalFinder && connectedForFinder != null) {
+        SignalFinderModal(
+            connected = connectedForFinder,
+            signalHistory = state.signalHistory,
+            onDismiss = { showSignalFinder = false }
+        )
     }
 }
 
@@ -300,7 +319,7 @@ private fun SignalHeroStage(
     val percent = ChannelUtils.rssiToPercent(connected.rssiDbm)
     val accent = semantic.colorFor(quality)
     val qualityText = PlainLanguageAdvisor.signalQualityLabel(quality)
-    val channelTag = if (connected.channel > 0) "Ch ${connected.channel}" else "—"
+    val channelTag = if (connected.channel > 0) "Ch ${connected.channel}" else "Ch —"
     val speedText = if (connected.linkSpeedMbps > 0) "${connected.linkSpeedMbps} Mbps" else "—"
 
     Surface(
@@ -310,35 +329,90 @@ private fun SignalHeroStage(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Top identity strip
-            Row(
+            // Top identity strip with secondary metadata line so long security labels never crush SSID
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Canvas(modifier = Modifier.size(8.dp)) {
-                        drawCircle(color = accent)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Canvas(modifier = Modifier.size(8.dp)) {
+                            drawCircle(color = accent)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = connected.ssid,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = connected.ssid,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    connected.wifiStandard?.let { std ->
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = std,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "${connected.band.label} · $channelTag · ${connected.securityType}",
-                    style = MaterialTheme.typography.bodySmall.monoTabular(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${connected.band.label} · $channelTag · ${connected.securityType}",
+                        style = MaterialTheme.typography.bodySmall.monoTabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (connected.hasCaptivePortal) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = semantic.moderateContainer
+                        ) {
+                            Text(
+                                text = "Perlu Login Portal",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                color = semantic.moderate,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (connected.hasValidatedInternet == false) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = semantic.weakContainer
+                        ) {
+                            Text(
+                                text = "Tanpa Internet",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                color = semantic.weak,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
@@ -415,7 +489,7 @@ private fun SignalHeroStage(
                 Icon(
                     imageVector = AirWaveIcons.HelpCircle,
                     contentDescription = "Penjelasan Kekuatan Sinyal",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -424,11 +498,282 @@ private fun SignalHeroStage(
 }
 
 @Composable
+private fun UnifiedDiagnosisCard(diagnosis: UnifiedDiagnosis) {
+    val semantic = LocalSemanticColors.current
+    val tint = semantic.colorFor(diagnosis.overallStatus)
+    var expanded by rememberSaveable(diagnosis.headline) {
+        mutableStateOf(diagnosis.overallStatus != SignalQuality.GOOD)
+    }
+
+    LeftAccentStrip(
+        accentColor = tint,
+        onClick = { expanded = !expanded }
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                SectionEyebrow(text = "Diagnosis Cepat")
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = diagnosis.headline,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = tint
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Icon(
+                imageVector = if (expanded) AirWaveIcons.ChevronUp else AirWaveIcons.ChevronDown,
+                contentDescription = if (expanded) "Tutup langkah" else "Lihat langkah",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = diagnosis.rootCause,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        AnimatedVisibility(visible = expanded && diagnosis.prioritySteps.isNotEmpty()) {
+            Column(modifier = Modifier.padding(top = 8.dp)) {
+                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                Spacer(modifier = Modifier.height(6.dp))
+                diagnosis.prioritySteps.forEachIndexed { idx, step ->
+                    Row(
+                        modifier = Modifier.padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "${idx + 1}.",
+                            style = MaterialTheme.typography.bodySmall.monoTabular().copy(
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = tint
+                        )
+                        Text(
+                            text = step,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BeforeAfterCard(
+    connected: ConnectedWifiInfo,
+    analysis: ChannelAnalysisResult,
+    scanResults: List<com.airwave.wifianalyzer.domain.model.ScannedWifiAp>,
+    latencyResult: LatencyProbeResult?,
+    before: OptimizationSnapshot?,
+    onSaveBefore: () -> Unit,
+    onClearBefore: () -> Unit
+) {
+    val semantic = LocalSemanticColors.current
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionEyebrow(text = "Pelacak Sebelum & Sesudah")
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            if (before == null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Simpan Kondisi Awal",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Catat sinyal & ping sebelum mengganti channel atau memindah router.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    OutlinedButton(
+                        onClick = onSaveBefore,
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("Tandai Awal", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            } else {
+                val currentBandAnalysis = if (connected.band == analysis.band) {
+                    analysis
+                } else {
+                    com.airwave.wifianalyzer.domain.ChannelAnalyzer.analyze(
+                        networks = scanResults,
+                        band = connected.band,
+                        connected = connected
+                    )
+                }
+                val currentCongestion = currentBandAnalysis.scores
+                    .firstOrNull { it.channel == connected.channel }
+                    ?.congestionScore
+
+                val rssiDelta = connected.rssiDbm - before.rssiDbm
+                val congestionDelta = if (before.congestionScore != null && currentCongestion != null) {
+                    currentCongestion - before.congestionScore
+                } else {
+                    null
+                }
+                val pingBefore = before.internetPingMs ?: before.gatewayPingMs
+                val pingNow = latencyResult?.internetPingMs ?: latencyResult?.gatewayPingMs
+                val pingDelta = if (pingBefore != null && pingNow != null) {
+                    (pingNow - pingBefore).toInt()
+                } else {
+                    null
+                }
+
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Perbandingan · ${before.ssid}",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = onSaveBefore,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text("Perbarui", style = MaterialTheme.typography.labelSmall)
+                            }
+                            TextButton(
+                                onClick = onClearBefore,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text("Reset", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DeltaChip(
+                            label = "Sinyal",
+                            comparison = "${before.rssiDbm} → ${connected.rssiDbm} dBm",
+                            deltaText = if (rssiDelta >= 0) "+$rssiDelta dB" else "$rssiDelta dB",
+                            color = when {
+                                rssiDelta > 0 -> semantic.good
+                                rssiDelta < 0 -> semantic.weak
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        DeltaChip(
+                            label = "Kepadatan",
+                            comparison = if (before.congestionScore != null && currentCongestion != null) {
+                                "${before.congestionScore}% → $currentCongestion%"
+                            } else {
+                                "Ch ${before.channel} → ${connected.channel}"
+                            },
+                            deltaText = congestionDelta?.let { d ->
+                                if (d > 0) "+$d%" else "$d%"
+                            } ?: "—",
+                            color = when {
+                                congestionDelta == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                congestionDelta < 0 -> semantic.good
+                                congestionDelta > 0 -> semantic.weak
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        DeltaChip(
+                            label = "Ping",
+                            comparison = if (pingBefore != null && pingNow != null) {
+                                "${pingBefore.toInt()} → ${pingNow.toInt()} ms"
+                            } else {
+                                "Jalankan tes"
+                            },
+                            deltaText = pingDelta?.let { d ->
+                                if (d > 0) "+$d ms" else "$d ms"
+                            } ?: "—",
+                            color = when {
+                                pingDelta == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                pingDelta < 0 -> semantic.good
+                                pingDelta > 0 -> semantic.weak
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeltaChip(
+    label: String,
+    comparison: String,
+    deltaText: String,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = label.uppercase(Locale.ROOT),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = comparison,
+            style = MaterialTheme.typography.bodySmall.monoTabular().copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = deltaText,
+            style = MaterialTheme.typography.labelSmall.monoTabular(),
+            color = color
+        )
+    }
+}
+
+@Composable
 private fun QuickActionsRow(
-    walkTestCount: Int,
+    hasGatewayIp: Boolean,
     onOpenRouterAdmin: () -> Unit,
-    onExportCsv: () -> Unit,
-    onOpenWalkTest: () -> Unit
+    onCopyGatewayIp: () -> Unit,
+    onOpenSignalFinder: () -> Unit,
+    onShareTextSummary: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionEyebrow(text = "Aksi Cepat")
@@ -438,6 +783,7 @@ private fun QuickActionsRow(
         ) {
             OutlinedButton(
                 onClick = onOpenRouterAdmin,
+                enabled = hasGatewayIp,
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 modifier = Modifier.weight(1f)
@@ -451,7 +797,41 @@ private fun QuickActionsRow(
                 Text("Admin Router", style = MaterialTheme.typography.labelMedium)
             }
             OutlinedButton(
-                onClick = onExportCsv,
+                onClick = onCopyGatewayIp,
+                enabled = hasGatewayIp,
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = AirWaveIcons.Copy,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text("Salin IP", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onOpenSignalFinder,
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = AirWaveIcons.Radar,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text("Pencari Sinyal", style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+                onClick = onShareTextSummary,
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 modifier = Modifier.weight(1f)
@@ -462,29 +842,8 @@ private fun QuickActionsRow(
                     modifier = Modifier.size(15.dp)
                 )
                 Spacer(modifier = Modifier.width(5.dp))
-                Text("Ekspor CSV", style = MaterialTheme.typography.labelMedium)
+                Text("Ringkasan WA", style = MaterialTheme.typography.labelMedium)
             }
-        }
-        OutlinedButton(
-            onClick = onOpenWalkTest,
-            shape = RoundedCornerShape(8.dp),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Icon(
-                imageVector = AirWaveIcons.Route,
-                contentDescription = null,
-                modifier = Modifier.size(15.dp)
-            )
-            Spacer(modifier = Modifier.width(5.dp))
-            Text(
-                text = if (walkTestCount == 0) {
-                    "Mulai Walk-Test Ruangan"
-                } else {
-                    "Walk-Test · $walkTestCount titik tercatat"
-                },
-                style = MaterialTheme.typography.labelMedium
-            )
         }
     }
 }
@@ -497,6 +856,7 @@ private fun SignalMeterCanvas(
     val unlitColor = MaterialTheme.colorScheme.outlineVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
     val scaleStyle = remember(labelColor) {
         TextStyle(
             color = labelColor,
@@ -505,11 +865,15 @@ private fun SignalMeterCanvas(
             fontFeatureSettings = "tnum"
         )
     }
+    val labelHeightPx = remember(scaleStyle) {
+        textMeasurer.measure("-90", scaleStyle).size.height
+    }
+    val totalHeightDp = with(density) { 20.dp + 6.dp + labelHeightPx.toDp() }
 
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(38.dp)
+            .height(totalHeightDp)
             .semantics {
                 contentDescription = "Meter kekuatan sinyal $percent persen"
             }
@@ -563,14 +927,23 @@ private fun SignalMeterCanvas(
 @Composable
 private fun NetworkTelemetryGrid(
     connected: ConnectedWifiInfo,
-    onExplain: (PlainExplanation) -> Unit
+    onExplain: (PlainExplanation) -> Unit,
+    onCopyText: (String, String) -> Unit
 ) {
+    var showDetails by rememberSaveable { mutableStateOf(false) }
     val isWide24 = connected.band == WifiBand.BAND_24_GHZ && (connected.channelWidthMhz ?: 20) >= 40
     val widthValue = connected.channelWidthMhz?.let { ChannelUtils.channelWidthLabel(it) } ?: "—"
     val widthQuality = when {
         connected.channelWidthMhz == null -> null
         isWide24 -> SignalQuality.MODERATE
         else -> SignalQuality.GOOD
+    }
+    val freqText = if (connected.frequencyMhz > 0) "${connected.frequencyMhz} MHz" else "—"
+    val channelText = if (connected.channel > 0) "Ch ${connected.channel}" else "Ch —"
+    val freqPlain = if (connected.frequencyMhz > 0) {
+        "Pita ${connected.band.label}, $channelText."
+    } else {
+        "Frekuensi belum terbaca."
     }
 
     Surface(
@@ -600,8 +973,8 @@ private fun NetworkTelemetryGrid(
                 )
                 MetricWithPlainInfo(
                     label = "Frekuensi",
-                    technicalValue = "${connected.frequencyMhz} MHz",
-                    plainSummary = "Pita ${connected.band.label}, Ch ${connected.channel}.",
+                    technicalValue = freqText,
+                    plainSummary = freqPlain,
                     explanation = PlainLanguageAdvisor.explainFrequency(connected),
                     onExplain = onExplain,
                     modifier = Modifier.weight(1f)
@@ -641,6 +1014,127 @@ private fun NetworkTelemetryGrid(
                     modifier = Modifier.weight(1f)
                 )
             }
+
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
+            // Collapsible Technical Details footer
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showDetails = !showDetails }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Detail Teknis (Standar, IP Lokal, BSSID, DNS)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Icon(
+                    imageVector = if (showDetails) AirWaveIcons.ChevronUp else AirWaveIcons.ChevronDown,
+                    contentDescription = if (showDetails) "Tutup detail teknis" else "Buka detail teknis",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            AnimatedVisibility(visible = showDetails) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    DetailRow(
+                        label = "Generasi Wi-Fi",
+                        value = connected.wifiStandard ?: "Tidak terdeteksi",
+                        onClick = { onExplain(PlainLanguageAdvisor.explainWifiStandard(connected.wifiStandard)) }
+                    )
+
+                    if (connected.txLinkSpeedMbps != null || connected.rxLinkSpeedMbps != null) {
+                        DetailRow(
+                            label = "Tx / Rx Link",
+                            value = "${connected.txLinkSpeedMbps ?: "—"} / ${connected.rxLinkSpeedMbps ?: "—"} Mbps"
+                        )
+                    }
+
+                    DetailRow(
+                        label = "IP Lokal HP",
+                        value = connected.ipAddress ?: "—",
+                        copyValue = connected.ipAddress,
+                        onCopy = { ip -> onCopyText("IP Lokal", ip) }
+                    )
+
+                    val vendor = OuiLookup.vendorFor(connected.bssid)
+                    val bssidDisplay = when {
+                        connected.bssid != null && vendor != null -> "${connected.bssid} ($vendor)"
+                        connected.bssid != null -> connected.bssid
+                        else -> "—"
+                    }
+                    DetailRow(
+                        label = "BSSID Router",
+                        value = bssidDisplay,
+                        copyValue = connected.bssid,
+                        onCopy = { mac -> onCopyText("BSSID Router", mac) }
+                    )
+
+                    DetailRow(
+                        label = "Server DNS",
+                        value = connected.dnsServers.joinToString(", ").ifBlank { "—" }
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailRow(
+    label: String,
+    value: String,
+    copyValue: String? = null,
+    onCopy: ((String) -> Unit)? = null,
+    onClick: (() -> Unit)? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
+            .padding(vertical = 5.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f, fill = false)
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall.monoTabular(),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (copyValue != null && onCopy != null) {
+                IconButton(
+                    onClick = { onCopy(copyValue) },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = AirWaveIcons.Copy,
+                        contentDescription = "Salin $label",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -651,11 +1145,13 @@ private fun HealthTestPanel(
     progress: LatencyTestProgress?,
     result: LatencyProbeResult?,
     gatewayIp: String?,
+    customTarget: String,
     onRunTest: () -> Unit,
     onCancelTest: () -> Unit,
     onExplain: (PlainExplanation) -> Unit
 ) {
     val semantic = LocalSemanticColors.current
+    val targetLabel = customTarget.trim().ifBlank { "DNS publik" }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Control bar
@@ -678,7 +1174,7 @@ private fun HealthTestPanel(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Router ${gatewayIp ?: "otomatis"} vs DNS publik",
+                            text = "Router ${gatewayIp ?: "otomatis"} vs $targetLabel",
                             style = MaterialTheme.typography.bodySmall.monoTabular(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -750,26 +1246,27 @@ private fun HealthTestPanel(
                             .fillMaxWidth()
                             .height(IntrinsicSize.Min)
                     ) {
+                        val gwQuality = LatencyThresholds.gatewayPingQuality(
+                            result.gatewayPingMs,
+                            result.internetPingMs
+                        )
                         MetricWithPlainInfo(
                             label = "Ping Router",
                             technicalValue = result.gatewayPingMs?.let {
                                 "${"%.1f".format(Locale.ROOT, it)} ms"
                             } ?: "Tidak menjawab",
                             plainSummary = when {
-                                result.gatewayPingMs != null && result.gatewayPingMs <= 20.0 ->
+                                result.gatewayPingMs != null &&
+                                    result.gatewayPingMs <= LatencyThresholds.GATEWAY_GOOD_MAX_MS ->
                                     "Jalur lokal lancar."
+                                result.gatewayPingMs != null &&
+                                    result.gatewayPingMs <= LatencyThresholds.GATEWAY_MODERATE_MAX_MS ->
+                                    "Jalur lokal cukup baik."
                                 result.gatewayPingMs != null -> "Lokal agak terhambat."
                                 result.internetPingMs != null -> "Router blokir ping (bisa normal)."
                                 else -> "Tidak merespons."
                             },
-                            quality = when {
-                                result.gatewayPingMs == null && result.internetPingMs != null ->
-                                    SignalQuality.MODERATE
-                                result.gatewayPingMs == null -> SignalQuality.WEAK
-                                result.gatewayPingMs <= 15.0 -> SignalQuality.GOOD
-                                result.gatewayPingMs <= 30.0 -> SignalQuality.MODERATE
-                                else -> SignalQuality.WEAK
-                            },
+                            quality = gwQuality,
                             explanation = PlainLanguageAdvisor.explainGatewayPing(result),
                             onExplain = onExplain,
                             modifier = Modifier.weight(1f)
@@ -784,13 +1281,8 @@ private fun HealthTestPanel(
                             technicalValue = result.internetPingMs?.let {
                                 "${"%.0f".format(Locale.ROOT, it)} ms"
                             } ?: "Gagal",
-                            plainSummary = "DNS ${result.dnsTarget}.",
-                            quality = when {
-                                result.internetPingMs == null -> SignalQuality.WEAK
-                                result.internetPingMs <= 50.0 -> SignalQuality.GOOD
-                                result.internetPingMs <= 90.0 -> SignalQuality.MODERATE
-                                else -> SignalQuality.WEAK
-                            },
+                            plainSummary = "Target ${result.dnsTarget}.",
+                            quality = LatencyThresholds.internetPingQuality(result.internetPingMs),
                             explanation = PlainLanguageAdvisor.explainInternetPing(result),
                             onExplain = onExplain,
                             modifier = Modifier.weight(1f)
@@ -804,6 +1296,7 @@ private fun HealthTestPanel(
                             .fillMaxWidth()
                             .height(IntrinsicSize.Min)
                     ) {
+                        val jitterQuality = LatencyThresholds.jitterQuality(result.internetJitterMs)
                         MetricWithPlainInfo(
                             label = "Jitter",
                             technicalValue = result.internetJitterMs?.let {
@@ -811,15 +1304,11 @@ private fun HealthTestPanel(
                             } ?: "—",
                             plainSummary = when {
                                 result.internetJitterMs == null -> "Belum ada sampel."
-                                result.internetJitterMs <= 12.0 -> "Jeda paket rata."
+                                result.internetJitterMs <= LatencyThresholds.JITTER_GOOD_MAX_MS -> "Jeda paket rata."
+                                result.internetJitterMs <= LatencyThresholds.JITTER_MODERATE_MAX_MS -> "Jeda cukup rata."
                                 else -> "Jeda naik-turun."
                             },
-                            quality = when {
-                                result.internetJitterMs == null -> SignalQuality.MODERATE
-                                result.internetJitterMs <= 10.0 -> SignalQuality.GOOD
-                                result.internetJitterMs <= 22.0 -> SignalQuality.MODERATE
-                                else -> SignalQuality.WEAK
-                            },
+                            quality = jitterQuality,
                             explanation = PlainLanguageAdvisor.explainJitter(result),
                             onExplain = onExplain,
                             modifier = Modifier.weight(1f)
@@ -829,21 +1318,200 @@ private fun HealthTestPanel(
                             thickness = 1.dp,
                             color = MaterialTheme.colorScheme.outlineVariant
                         )
-                        val maxLoss = maxOf(result.gatewayLossPercent, result.internetLossPercent)
+                        val effectiveLoss = LatencyThresholds.effectivePacketLoss(result)
+                        val lossQuality = LatencyThresholds.packetLossQuality(result)
                         MetricWithPlainInfo(
                             label = "Packet Loss",
-                            technicalValue = "$maxLoss%",
-                            plainSummary = if (maxLoss == 0) "Utuh tanpa hilang." else "Ada paket hilang.",
-                            quality = when {
-                                maxLoss == 0 -> SignalQuality.GOOD
-                                maxLoss < 15 -> SignalQuality.MODERATE
-                                else -> SignalQuality.WEAK
+                            technicalValue = "$effectiveLoss%",
+                            plainSummary = when {
+                                result.gatewayBlockedProbes && effectiveLoss == 0 ->
+                                    "Router blokir ping; internet utuh."
+                                result.gatewayBlockedProbes ->
+                                    "Paket internet hilang (lokal diabaikan)."
+                                effectiveLoss == 0 -> "Utuh tanpa hilang."
+                                else -> "Ada paket hilang."
                             },
+                            quality = lossQuality,
                             explanation = PlainLanguageAdvisor.explainPacketLoss(result),
                             onExplain = onExplain,
                             modifier = Modifier.weight(1f)
                         )
                     }
+
+                    if (result.gatewayJitterMs != null || result.dnsLookupMs != null) {
+                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
+                        ) {
+                            MetricWithPlainInfo(
+                                label = "Jitter Router",
+                                technicalValue = result.gatewayJitterMs?.let {
+                                    "${"%.1f".format(Locale.ROOT, it)} ms"
+                                } ?: "—",
+                                plainSummary = if (result.gatewayJitterMs != null &&
+                                    result.gatewayJitterMs <= LatencyThresholds.JITTER_GOOD_MAX_MS
+                                ) {
+                                    "Sinyal lokal stabil."
+                                } else if (result.gatewayJitterMs != null) {
+                                    "Jeda lokal berfluktuasi."
+                                } else {
+                                    "Belum terukur."
+                                },
+                                quality = result.gatewayJitterMs?.let { LatencyThresholds.jitterQuality(it) },
+                                explanation = PlainLanguageAdvisor.explainGatewayPing(result),
+                                onExplain = onExplain,
+                                modifier = Modifier.weight(1f)
+                            )
+                            VerticalDivider(
+                                modifier = Modifier.fillMaxHeight(),
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant
+                            )
+                            MetricWithPlainInfo(
+                                label = "Kecepatan DNS",
+                                technicalValue = result.dnsLookupMs?.let {
+                                    "${"%.0f".format(Locale.ROOT, it)} ms"
+                                } ?: "—",
+                                plainSummary = when {
+                                    result.dnsLookupMs == null -> "Belum terukur."
+                                    result.dnsLookupMs <= LatencyThresholds.DNS_GOOD_MAX_MS -> "Resolusi nama cepat."
+                                    result.dnsLookupMs <= LatencyThresholds.DNS_MODERATE_MAX_MS -> "Resolusi DNS wajar."
+                                    else -> "Resolusi DNS lambat."
+                                },
+                                quality = result.dnsLookupMs?.let { LatencyThresholds.dnsLookupQuality(it) },
+                                explanation = PlainLanguageAdvisor.explainDnsLookup(result.dnsLookupMs),
+                                onExplain = onExplain,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SignalFinderModal(
+    connected: ConnectedWifiInfo,
+    signalHistory: List<SignalSample>,
+    onDismiss: () -> Unit
+) {
+    val semantic = LocalSemanticColors.current
+    val haptic = LocalHapticFeedback.current
+    val quality = ChannelUtils.rssiToQuality(connected.rssiDbm)
+    val accent = semantic.colorFor(quality)
+    val percent = ChannelUtils.rssiToPercent(connected.rssiDbm)
+    var previousQuality by remember { mutableStateOf(quality) }
+
+    LaunchedEffect(quality) {
+        if (quality == SignalQuality.GOOD && previousQuality != SignalQuality.GOOD) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+        previousQuality = quality
+    }
+
+    val now = System.currentTimeMillis()
+    val refSample = signalHistory.lastOrNull { now - it.timestampMillis >= 4_000L }
+        ?: signalHistory.firstOrNull()
+    val deltaDb = refSample?.let { connected.rssiDbm - it.rssiDbm } ?: 0
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            SectionEyebrow(text = "Pencari Sinyal Real-Time")
+            Text(
+                text = "Cari Titik Sinyal Terbaik · ${connected.ssid}",
+                style = MaterialTheme.typography.titleMedium
+            )
+            Text(
+                text = "Bawa HP berjalan pelan untuk mencari titik terkuat bagi router atau repeater. HP akan bergetar halus saat masuk zona Hijau (> -65 dBm).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.background,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(
+                                text = "${connected.rssiDbm}",
+                                style = MaterialTheme.typography.displayLarge,
+                                color = accent
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "dBm",
+                                style = MaterialTheme.typography.titleMedium.monoTabular(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = PlainLanguageAdvisor.signalQualityLabel(quality),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = accent
+                            )
+                            Text(
+                                text = when {
+                                    deltaDb > 0 -> "+$deltaDb dB membaik"
+                                    deltaDb < 0 -> "$deltaDb dB melemah"
+                                    else -> "Stabil"
+                                },
+                                style = MaterialTheme.typography.bodySmall.monoTabular(),
+                                color = when {
+                                    deltaDb > 0 -> semantic.good
+                                    deltaDb < 0 -> semantic.weak
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth((percent / 100f).coerceIn(0.04f, 1f))
+                                .fillMaxHeight()
+                                .background(accent)
+                        )
+                    }
+
+                    Text(
+                        text = PlainLanguageAdvisor.signalPlainSummary(connected.rssiDbm),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                 }
             }
         }

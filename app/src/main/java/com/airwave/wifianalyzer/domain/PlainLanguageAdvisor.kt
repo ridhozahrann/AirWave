@@ -44,7 +44,8 @@ object PlainLanguageAdvisor {
                     "Kurangi penghalang logam, akuarium, atau tembok tebal antara HP dan router.",
                     "Jika rumah bertingkat/luas, pertimbangkan menambah repeater atau mesh Wi-Fi."
                 )
-            }
+            },
+            glossaryId = "dbm"
         )
     }
 
@@ -66,7 +67,8 @@ object PlainLanguageAdvisor {
             actionTips = listOf(
                 "Kecepatan internet nyata biasanya sekitar 50–70% dari angka link speed jika jalur sedang sepi.",
                 "Jika link speed turun drastis di bawah 50 Mbps, perbaiki kekuatan sinyal atau pindah ke channel yang lebih kosong."
-            )
+            ),
+            glossaryId = "link_speed_width"
         )
     }
 
@@ -86,7 +88,8 @@ object PlainLanguageAdvisor {
                 "Dekat router: pilih 5 GHz atau 6 GHz untuk kecepatan dan ping terbaik.",
                 "Jauh atau banyak tembok: 2.4 GHz biasanya lebih stabil meskipun lebih lambat.",
                 "Jika router memakai satu nama Wi-Fi untuk semua pita (Smart Connect), coba pisahkan nama 2.4 GHz dan 5/6 GHz di setelan router."
-            )
+            ),
+            glossaryId = if (info.band == WifiBand.BAND_6_GHZ) "band_6ghz" else "band_comparison"
         )
     }
 
@@ -105,7 +108,8 @@ object PlainLanguageAdvisor {
                 "Buka browser, ketik http://${gateway ?: "192.168.1.1"}, lalu login memakai akun admin router.",
                 "Username/password admin sering tertulis di stiker bawah atau belakang router.",
                 "Jika alamat ini tidak bisa dibuka, cek kembali bahwa HP masih terhubung ke Wi-Fi router tersebut."
-            )
+            ),
+            glossaryId = "change_channel"
         )
     }
 
@@ -136,7 +140,8 @@ object PlainLanguageAdvisor {
                     "Di 5 GHz, ruang channel jauh lebih luas sehingga 40 MHz atau 80 MHz umumnya aman dipakai.",
                     "Jika banyak tetangga memakai 80 MHz, turun ke 40 MHz bisa membuat koneksi lebih stabil."
                 )
-            }
+            },
+            glossaryId = "link_speed_width"
         )
     }
 
@@ -158,41 +163,49 @@ object PlainLanguageAdvisor {
                 "Buka halaman pengaturan router di browser (biasanya alamat IP gateway, misal 192.168.1.1).",
                 "Masuk ke menu Wireless / Wi-Fi Settings → ubah Channel dari 'Auto' ke Channel ${rec ?: 11}.",
                 "Simpan pengaturan lalu tunggu Wi-Fi menyambung ulang sekitar 10–20 detik."
-            )
+            ),
+            glossaryId = "channel_overlap"
         )
     }
 
     fun explainGatewayPing(result: LatencyProbeResult?): PlainExplanation {
         val ping = result?.gatewayPingMs
         val summary = when {
-            result == null -> "Tekan 'Tes Koneksi Sekarang' untuk mengukur waktu respon dari HP Anda ke router."
-            ping == null && result?.internetPingMs != null ->
+            result == null -> "Tekan 'Tes Koneksi' untuk mengukur waktu respon dari HP Anda ke router."
+            ping == null && result.internetPingMs != null ->
                 "Router tidak menjawab ping, tetapi internet tetap lancar. Banyak router memblokir ping/port tertentu—ini belum tentu tanda Wi-Fi lemah."
             ping == null ->
                 "Router dan internet sama-sama tidak merespons. Pastikan HP masih terhubung ke Wi-Fi router ini."
-            ping <= 10.0 -> "Respon router sangat cepat (${"%.1f".format(Locale.ROOT, ping)} ms). Jalur Wi-Fi di ruangan Anda mulus."
-            ping <= 25.0 -> "Respon router cukup baik (${"%.1f".format(Locale.ROOT, ping)} ms), masih wajar untuk penggunaan normal."
-            else -> "Respon router lambat (${"%.1f".format(Locale.ROOT, ping)} ms). Ada gangguan di sinyal Wi-Fi atau channel sedang padat."
+            ping <= LatencyThresholds.GATEWAY_GOOD_MAX_MS ->
+                "Respon router sangat cepat (${"%.1f".format(Locale.ROOT, ping)} ms). Jalur Wi-Fi di ruangan Anda mulus."
+            ping <= LatencyThresholds.GATEWAY_MODERATE_MAX_MS ->
+                "Respon router cukup baik (${"%.1f".format(Locale.ROOT, ping)} ms), masih wajar untuk penggunaan normal."
+            else ->
+                "Respon router lambat (${"%.1f".format(Locale.ROOT, ping)} ms). Ada gangguan di sinyal Wi-Fi atau channel sedang padat."
         }
         return PlainExplanation(
             title = "Ping Router (Gateway)",
             shortSummary = summary,
             analogy = "Ping router mengukur waktu bolak-balik pesan dari HP ke router Wi-Fi di rumah Anda—ibarat memanggil orang di ruangan yang sama.",
             actionTips = listOf(
-                "Jika Ping Router tinggi (> 25 ms) tapi Ping Internet ikut tinggi, perbaiki dulu Wi-Fi lokal Anda (dekati router atau ganti channel).",
-                "Jika Ping Router kecil (< 10 ms) tapi Ping Internet tinggi, berarti Wi-Fi Anda sehat dan masalah ada pada jaringan ISP."
-            )
+                "Jika Ping Router tinggi (> ${LatencyThresholds.GATEWAY_MODERATE_MAX_MS.toInt()} ms) tapi Ping Internet ikut tinggi, perbaiki dulu Wi-Fi lokal Anda (dekati router atau ganti channel).",
+                "Jika Ping Router kecil (≤ ${LatencyThresholds.GATEWAY_GOOD_MAX_MS.toInt()} ms) tapi Ping Internet tinggi, berarti Wi-Fi Anda sehat dan masalah ada pada jaringan ISP."
+            ),
+            glossaryId = "ping_jitter_loss"
         )
     }
 
     fun explainInternetPing(result: LatencyProbeResult?): PlainExplanation {
         val ping = result?.internetPingMs
         val summary = when {
-            result == null -> "Menguji koneksi ke server DNS publik (${"1.1.1.1 / 9.9.9.9"}) untuk mengetahui kesehatan internet luar."
+            result == null -> "Menguji koneksi ke server publik (${"1.1.1.1 / 9.9.9.9"}) untuk mengetahui kesehatan internet luar."
             ping == null -> "Server internet tidak dapat dijangkau. Cek status modem atau kuota/langganan ISP Anda."
-            ping <= 40.0 -> "Respon internet cepat (${"%.0f".format(Locale.ROOT, ping)} ms). Nyaman untuk game online dan meeting video."
-            ping <= 80.0 -> "Respon internet sedang (${"%.0f".format(Locale.ROOT, ping)} ms). Masih aman untuk streaming dan browsing."
-            else -> "Respon internet lambat (${"%.0f".format(Locale.ROOT, ping)} ms). Halaman web atau game akan terasa ada jeda."
+            ping <= LatencyThresholds.INTERNET_GOOD_MAX_MS ->
+                "Respon internet cepat (${"%.0f".format(Locale.ROOT, ping)} ms). Nyaman untuk game online dan meeting video."
+            ping <= LatencyThresholds.INTERNET_MODERATE_MAX_MS ->
+                "Respon internet sedang (${"%.0f".format(Locale.ROOT, ping)} ms). Masih aman untuk streaming dan browsing."
+            else ->
+                "Respon internet lambat (${"%.0f".format(Locale.ROOT, ping)} ms). Halaman web atau game akan terasa ada jeda."
         }
         return PlainExplanation(
             title = "Ping Internet",
@@ -201,7 +214,8 @@ object PlainLanguageAdvisor {
             actionTips = listOf(
                 "Bandingkan dengan Ping Router untuk tahu sumber masalahnya: lokal Wi-Fi atau provider internet.",
                 "Periksa apakah ada perangkat lain di rumah yang sedang mengunduh file besar atau update game."
-            )
+            ),
+            glossaryId = "ping_jitter_loss"
         )
     }
 
@@ -210,9 +224,12 @@ object PlainLanguageAdvisor {
         val summary = when {
             result == null -> "Jitter menunjukkan seberapa konsisten jeda antar paket internet. Jalankan tes koneksi untuk mengukurnya."
             jitter == null -> "Jitter belum bisa dihitung karena sampel internet tidak cukup. Coba jalankan tes ulang saat koneksi internet menyala."
-            jitter <= 8.0 -> "Jitter sangat rendah (${"%.1f".format(Locale.ROOT, jitter)} ms). Koneksi rata dan stabil tanpa lonjakan lag."
-            jitter <= 20.0 -> "Jitter sedang (${"%.1f".format(Locale.ROOT, jitter)} ms). Browsing aman, namun suara video call sesekali bisa sedikit patah."
-            else -> "Jitter tinggi (${"%.1f".format(Locale.ROOT, jitter)} ms). Koneksi naik-turun sehingga video call dan game mudah patah-patah."
+            jitter <= LatencyThresholds.JITTER_GOOD_MAX_MS ->
+                "Jitter sangat rendah (${"%.1f".format(Locale.ROOT, jitter)} ms). Koneksi rata dan stabil tanpa lonjakan lag."
+            jitter <= LatencyThresholds.JITTER_MODERATE_MAX_MS ->
+                "Jitter sedang (${"%.1f".format(Locale.ROOT, jitter)} ms). Browsing aman, namun suara video call sesekali bisa sedikit patah."
+            else ->
+                "Jitter tinggi (${"%.1f".format(Locale.ROOT, jitter)} ms). Koneksi naik-turun sehingga video call dan game mudah patah-patah."
         }
         return PlainExplanation(
             title = "Jitter (Kestabilan Jeda)",
@@ -221,17 +238,32 @@ object PlainLanguageAdvisor {
             actionTips = listOf(
                 "Jitter tinggi sering muncul saat sinyal Wi-Fi melemah atau ada perangkat yang menyedot bandwidth upload.",
                 "Pindah ke pita 5 GHz atau channel 2.4 GHz yang sepi biasanya langsung menurunkan jitter."
-            )
+            ),
+            glossaryId = "ping_jitter_loss"
         )
     }
 
     fun explainPacketLoss(result: LatencyProbeResult?): PlainExplanation {
-        val maxLoss = maxOf(result?.gatewayLossPercent ?: 0, result?.internetLossPercent ?: 0)
         val summary = when {
             result == null -> "Packet loss mengukur persentase paket data yang hilang di tengah jalan."
-            maxLoss == 0 -> "0% packet loss. Semua paket tes sampai dengan utuh tanpa hilang."
-            maxLoss < 15 -> "Ada sedikit paket hilang ($maxLoss%). Koneksi masih jalan tetapi mulai terasa tersendat."
-            else -> "Packet loss tinggi ($maxLoss%). Banyak data gagal sampai sehingga koneksi sering macet atau putus."
+            result.gatewayBlockedProbes -> {
+                val inetLoss = result.internetLossPercent
+                if (inetLoss == 0) {
+                    "0% packet loss ke internet (router memblokir ping lokal, sehingga uji lokal tidak dihitung sebagai kehilangan paket)."
+                } else {
+                    "Packet loss internet $inetLoss% (uji lokal diabaikan karena router memblokir ping)."
+                }
+            }
+            else -> {
+                val loss = LatencyThresholds.effectivePacketLoss(result)
+                when {
+                    loss == 0 -> "0% packet loss. Semua paket tes sampai dengan utuh tanpa hilang."
+                    loss <= LatencyThresholds.LOSS_MODERATE_MAX_PERCENT ->
+                        "Ada sedikit paket hilang ($loss%). Koneksi masih jalan tetapi mulai terasa tersendat."
+                    else ->
+                        "Packet loss tinggi ($loss%). Banyak data gagal sampai sehingga koneksi sering macet atau putus."
+                }
+            }
         }
         return PlainExplanation(
             title = "Packet Loss (Paket Hilang)",
@@ -239,8 +271,54 @@ object PlainLanguageAdvisor {
             analogy = "Seperti mengirim 10 surat dan 2 di antaranya hilang di jalan. Pengirim harus menulis ulang surat yang hilang, sehingga percakapan jadi melambat.",
             actionTips = listOf(
                 "Jika paket hilang terjadi sudah di level Router, kurangi jarak ke router atau ganti channel Wi-Fi.",
+                "Jika router memblokir ping tetapi internet 0% loss, artinya koneksi Anda sebenarnya sehat.",
                 "Jika router 0% loss tapi internet ada loss, coba restart modem/router atau hubungi penyedia internet."
-            )
+            ),
+            glossaryId = "ping_jitter_loss"
+        )
+    }
+
+    fun explainDnsLookup(dnsLookupMs: Double?): PlainExplanation {
+        val summary = when {
+            dnsLookupMs == null -> "Waktu resolusi DNS belum terukur atau DNS tidak merespons."
+            dnsLookupMs <= LatencyThresholds.DNS_GOOD_MAX_MS ->
+                "Resolusi DNS cepat (${"%.0f".format(Locale.ROOT, dnsLookupMs)} ms). Nama situs web langsung ditemukan tanpa jeda."
+            dnsLookupMs <= LatencyThresholds.DNS_MODERATE_MAX_MS ->
+                "Resolusi DNS sedang (${"%.0f".format(Locale.ROOT, dnsLookupMs)} ms). Masih wajar, namun pembukaan halaman baru bisa sedikit berjeda."
+            else ->
+                "Resolusi DNS lambat (${"%.0f".format(Locale.ROOT, dnsLookupMs)} ms). Ini sering menyebabkan situs terasa lama terbuka meski ping rendah."
+        }
+        return PlainExplanation(
+            title = "Kecepatan DNS",
+            shortSummary = summary,
+            analogy = "DNS itu seperti buku kontak telepon. Sebelum membuka google.com, HP harus mencari dulu nomor IP-nya. Kalau buku kontaknya lambat dibuka, semua halaman baru ikut tertahan.",
+            actionTips = listOf(
+                "Jika DNS lambat (> ${LatencyThresholds.DNS_MODERATE_MAX_MS.toInt()} ms), ubah DNS router atau DNS Pribadi HP ke Cloudflare (1.1.1.1) atau Google (8.8.8.8).",
+                "Jika browser memunculkan halaman login (Captive Portal), selesaikan login terlebih dahulu."
+            ),
+            glossaryId = "dns_captive"
+        )
+    }
+
+    fun explainWifiStandard(standard: String?): PlainExplanation {
+        val label = standard ?: "Tidak terdeteksi"
+        val summary = when {
+            standard == null -> "Standar Wi-Fi belum terbaca di perangkat/versi Android ini."
+            standard.contains("7") -> "$label menawarkan kecepatan tertinggi, latensi terendah, dan efisiensi pita terbaik."
+            standard.contains("6E") -> "$label memakai pita 6 GHz yang sangat lega dan minim interferensi."
+            standard.contains("6") -> "$label (802.11ax) lebih tahan kepadatan di area ramai dibanding Wi-Fi 5."
+            standard.contains("5") -> "$label (802.11ac) cepat di pita 5 GHz, namun efisiensi di area ramai di bawah Wi-Fi 6."
+            else -> "$label adalah standar generasi lama dengan kecepatan dan efisiensi lebih terbatas."
+        }
+        return PlainExplanation(
+            title = "Generasi Wi-Fi ($label)",
+            shortSummary = summary,
+            analogy = "Ibarat generasi jaringan seluler (3G, 4G, 5G), standar Wi-Fi 4, 5, 6, 6E, dan 7 menentukan teknologi pengemasan data yang dipakai HP dan router.",
+            actionTips = listOf(
+                "Standar aktif mengikuti kemampuan terendah antara HP dan router Anda.",
+                "Untuk koneksi paling stabil di tempat padat, utamakan router dan perangkat berstandar Wi-Fi 5 atau Wi-Fi 6 ke atas."
+            ),
+            glossaryId = "wifi_standards"
         )
     }
 
@@ -252,6 +330,7 @@ object PlainLanguageAdvisor {
             "Matikan lalu nyalakan Wi-Fi di HP untuk memaksa perangkat memilih titik akses terdekat.",
             "Jika memakai mesh, pindahkan node satelit agar tidak terlalu jauh dari area yang sering dipakai.",
             "Untuk router dengan beberapa titik akses, aktifkan fitur roaming/802.11k-v di setelan router bila tersedia."
-        )
+        ),
+        glossaryId = "band_comparison"
     )
 }

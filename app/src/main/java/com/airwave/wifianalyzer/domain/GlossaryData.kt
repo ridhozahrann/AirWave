@@ -111,6 +111,31 @@ object GlossaryData {
                     "Di 2.4 GHz yang padat, 20 MHz lebih stabil daripada 40 MHz karena tidak bertabrakan dengan tetangga.",
                     "Di 5 GHz, 40 MHz atau 80 MHz aman digunakan untuk menampung kecepatan internet tinggi."
                 )
+            ),
+            GlossaryEntry(
+                id = "wifi_standards",
+                title = "Bedanya Wi-Fi 4, Wi-Fi 5, Wi-Fi 6, dan Wi-Fi 7?",
+                quickTag = "Kapasitas",
+                plainSummary = "Angka generasi Wi-Fi menunjukkan standar teknologi nirkabel yang digunakan bersama oleh router dan HP Anda. Generasi yang lebih baru jauh lebih efisien saat banyak perangkat tersambung bersamaan.",
+                analogy = "Jika jalur Wi-Fi adalah truk pengangkut barang, Wi-Fi 4/5 adalah truk standar, sedangkan Wi-Fi 6/7 mampu menata paket jauh lebih rapat sehingga antrean tidak cepat macet.",
+                keyPoints = listOf(
+                    "Wi-Fi 4 (802.11n): umumnya 2.4 GHz, cukup untuk browsing dan video standar.",
+                    "Wi-Fi 5 (802.11ac): bekerja di 5 GHz, kencang untuk streaming HD dan gaming.",
+                    "Wi-Fi 6 / 6E (802.11ax): jauh lebih tahan macet di apartemen/kos padat dan lebih hemat baterai.",
+                    "Wi-Fi 7 (802.11be): generasi terbaru dengan latensi ultra-rendah dan jalur 320 MHz."
+                )
+            ),
+            GlossaryEntry(
+                id = "dns_captive",
+                title = "Apa itu DNS & Captive Portal?",
+                quickTag = "Latensi",
+                plainSummary = "DNS bertugas menerjemahkan nama situs (seperti google.com) menjadi alamat IP. Captive portal adalah halaman login Wi-Fi publik (misalnya di kafe atau hotel) yang harus diisi sebelum internet terbuka.",
+                analogy = "DNS seperti buku kontak telepon sebelum Anda menelepon, sedangkan captive portal seperti pos satpam gerbang perumahan yang meminta Anda melapor dulu.",
+                keyPoints = listOf(
+                    "Jika ping internet rendah (< 40 ms) tapi web terasa lambat saat pertama dibuka, sering kali masalahnya ada di DNS ISP yang lambat.",
+                    "Mengganti DNS ke 1.1.1.1 (Cloudflare) atau 8.8.8.8 (Google) sering membuat pembukaan web terasa lebih responsif.",
+                    "Saat status menunjukkan 'Perlu Login Portal', buka browser untuk menyelesaikan login Wi-Fi."
+                )
             )
         )
     }

@@ -68,10 +68,19 @@ class ChannelUtilsTest {
     }
 
     @Test
-    fun `parseSecurityFromCapabilities classifies WPA variants`() {
+    fun `parseSecurityFromCapabilities classifies WPA variants and OWE`() {
         assertEquals("WPA2/WPA3", ChannelUtils.parseSecurityFromCapabilities("[WPA2-PSK-CCMP][RSN-PSK+SAE-CCMP][ESS]"))
         assertEquals("WPA3", ChannelUtils.parseSecurityFromCapabilities("[RSN-SAE-CCMP][ESS]"))
         assertEquals("WPA2", ChannelUtils.parseSecurityFromCapabilities("[WPA2-PSK-CCMP][ESS]"))
+        assertEquals("OWE (Enhanced Open)", ChannelUtils.parseSecurityFromCapabilities("[RSN-OWE-CCMP][ESS]"))
+        assertEquals("OWE (Enhanced Open)", ChannelUtils.parseSecurityFromCapabilities("[OWE][ESS]"))
         assertEquals("Open", ChannelUtils.parseSecurityFromCapabilities("[ESS]"))
+    }
+
+    @Test
+    fun `6 GHz Ch 2 and 2_4 GHz centerChannelFromFreq map accurately`() {
+        assertEquals(2, ChannelUtils.frequencyToChannel(5935))
+        assertEquals(3f, ChannelUtils.centerChannelFromFreq(2422, 1, WifiBand.BAND_24_GHZ), 0.001f)
+        assertEquals(6f, ChannelUtils.centerChannelFromFreq(0, 6, WifiBand.BAND_24_GHZ), 0.001f)
     }
 }

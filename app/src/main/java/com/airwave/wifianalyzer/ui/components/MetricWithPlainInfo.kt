@@ -75,8 +75,8 @@ fun MetricWithPlainInfo(
             Icon(
                 imageVector = AirWaveIcons.HelpCircle,
                 contentDescription = "Penjelasan $label",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                modifier = Modifier.size(14.dp)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                modifier = Modifier.size(16.dp)
             )
         }
 

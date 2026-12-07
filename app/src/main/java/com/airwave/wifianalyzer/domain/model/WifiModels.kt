@@ -36,7 +36,13 @@ data class ConnectedWifiInfo(
     val channelWidthMhz: Int?,
     val securityType: String,
     val gatewayIp: String?,
-    val ipAddress: String?
+    val ipAddress: String?,
+    val txLinkSpeedMbps: Int? = null,
+    val rxLinkSpeedMbps: Int? = null,
+    val wifiStandard: String? = null,
+    val dnsServers: List<String> = emptyList(),
+    val hasCaptivePortal: Boolean = false,
+    val hasValidatedInternet: Boolean? = null
 )
 
 data class ScannedWifiAp(
@@ -48,7 +54,8 @@ data class ScannedWifiAp(
     val band: WifiBand,
     val channelWidthMhz: Int,
     val securityType: String,
-    val isConnected: Boolean
+    val isConnected: Boolean,
+    val centerFreq0Mhz: Int = 0
 )
 
 data class ChannelScore(
@@ -128,12 +135,48 @@ data class LatencyProbeResult(
     val status: SignalQuality,
     val summary: String,
     val detailAdvice: String,
-    val timestampMillis: Long
+    val timestampMillis: Long,
+    val gatewayJitterMs: Double? = null,
+    val gatewayBlockedProbes: Boolean = false,
+    val dnsLookupMs: Double? = null
 )
 
 data class PlainExplanation(
     val title: String,
     val shortSummary: String,
     val analogy: String,
-    val actionTips: List<String>
+    val actionTips: List<String>,
+    val glossaryId: String? = null
+)
+
+data class UnifiedDiagnosis(
+    val overallStatus: SignalQuality,
+    val headline: String,
+    val rootCause: String,
+    val prioritySteps: List<String>
+)
+
+data class OptimizationSnapshot(
+    val label: String,
+    val ssid: String,
+    val rssiDbm: Int,
+    val band: WifiBand,
+    val channel: Int,
+    val congestionScore: Int?,
+    val gatewayPingMs: Double?,
+    val internetPingMs: Double?,
+    val internetJitterMs: Double?,
+    val timestampMillis: Long
+)
+
+enum class ThemePreference {
+    SYSTEM,
+    LIGHT,
+    DARK
+}
+
+data class AppSettings(
+    val theme: ThemePreference = ThemePreference.SYSTEM,
+    val customPingHost: String = "",
+    val hideUnsupported6Ghz: Boolean = true
 )

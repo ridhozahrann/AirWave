@@ -1,7 +1,11 @@
 package com.airwave.wifianalyzer.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +27,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -32,12 +38,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.airwave.wifianalyzer.domain.ChannelUtils
 import com.airwave.wifianalyzer.domain.model.ChannelScore
 import com.airwave.wifianalyzer.domain.model.ConnectedWifiInfo
 import com.airwave.wifianalyzer.domain.model.ScannedWifiAp
 import com.airwave.wifianalyzer.domain.model.WifiBand
 import com.airwave.wifianalyzer.ui.theme.LocalSemanticColors
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 // Curated RF spectrum colors — muted, legible on both light stone & dark carbon
 private val NeighborSpectrumPalette = listOf(
@@ -49,6 +57,7 @@ private val NeighborSpectrumPalette = listOf(
     Color(0xFF2563EB)  // Cobalt
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChannelChartCanvas(
     band: WifiBand,
@@ -56,16 +65,19 @@ fun ChannelChartCanvas(
     scores: List<ChannelScore>,
     connected: ConnectedWifiInfo?,
     recommendedChannel: Int?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selectedChannel: Int? = null,
+    highlightedBssid: String? = null,
+    onSelectChannel: ((Int?) -> Unit)? = null
 ) {
     val semantic = LocalSemanticColors.current
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     val onSurfaceColor = MaterialTheme.colorScheme.onSurface
-    val surfaceColor = MaterialTheme.colorScheme.surface
     val primaryColor = MaterialTheme.colorScheme.primary
     val goodColor = semantic.good
     val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
     val chartDescription = remember(band, networks, scores, connected, recommendedChannel) {
         buildChartDescription(band, networks, scores, connected, recommendedChannel)
     }
@@ -87,6 +99,15 @@ fun ChannelChartCanvas(
             fontFeatureSettings = "tnum"
         )
     }
+    val selectedAxisStyle = remember(onSurfaceColor) {
+        TextStyle(
+            color = onSurfaceColor,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            fontFeatureSettings = "tnum"
+        )
+    }
     val dfsMicroStyle = remember(labelColor) {
         TextStyle(
             color = labelColor.copy(alpha = 0.7f),
@@ -97,21 +118,46 @@ fun ChannelChartCanvas(
 
     Column(modifier = modifier.fillMaxWidth()) {
         if (band == WifiBand.BAND_24_GHZ) {
+            val max24Channel = remember(networks, connected, scores) {
+                if (networks.any { it.channel == 14 } ||
+                    (connected?.band == WifiBand.BAND_24_GHZ && connected.channel == 14) ||
+                    scores.any { it.channel == 14 }
+                ) 14 else 13
+            }
+            val axisBottomHeightPx = remember(axisStyle) {
+                textMeasurer.measure("13", axisStyle).size.height
+            }
+            val bottomPadDp = with(density) { (axisBottomHeightPx.toDp() + 10.dp).coerceAtLeast(24.dp) }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(205.dp)
+                    .height(210.dp)
+                    .pointerInput(onSelectChannel, selectedChannel, max24Channel) {
+                        if (onSelectChannel == null) return@pointerInput
+                        detectTapGestures { offset ->
+                            val leftPad = 30.dp.toPx()
+                            val rightPad = 10.dp.toPx()
+                            val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+                            val minCh = -1f
+                            val maxCh = (max24Channel + 2).toFloat()
+                            val rawCh = (minCh + ((offset.x - leftPad) / plotW) * (maxCh - minCh)).roundToInt()
+                            if (rawCh in 1..max24Channel) {
+                                onSelectChannel(if (rawCh == selectedChannel) null else rawCh)
+                            }
+                        }
+                    }
                     .semantics { contentDescription = chartDescription }
             ) {
                 val leftPad = 30.dp.toPx()
                 val rightPad = 10.dp.toPx()
                 val topPad = 20.dp.toPx()
-                val bottomPad = 24.dp.toPx()
+                val bottomPad = bottomPadDp.toPx()
                 val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
                 val plotH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
 
                 val minCh = -1f
-                val maxCh = 15f
+                val maxCh = (max24Channel + 2).toFloat()
                 fun chToX(ch: Float): Float = leftPad + ((ch - minCh) / (maxCh - minCh)) * plotW
                 fun dbmToY(dbm: Int): Float {
                     val norm = ((dbm.coerceIn(-100, -28) + 100) / 72f)
@@ -135,6 +181,17 @@ fun ChannelChartCanvas(
                     drawText(
                         textLayoutResult = measured,
                         topLeft = Offset(leftPad - measured.size.width - 5.dp.toPx(), y - measured.size.height / 2f)
+                    )
+                }
+
+                // Selected channel lane highlight
+                if (selectedChannel != null && selectedChannel in 1..max24Channel) {
+                    val selLeft = chToX(selectedChannel - 0.55f)
+                    val selRight = chToX(selectedChannel + 0.55f)
+                    drawRect(
+                        color = primaryColor.copy(alpha = 0.08f),
+                        topLeft = Offset(selLeft, topPad),
+                        size = Size((selRight - selLeft).coerceAtLeast(1f), plotH)
                     )
                 }
 
@@ -165,26 +222,49 @@ fun ChannelChartCanvas(
                     strokeWidth = 1.dp.toPx()
                 )
 
-                // Draw up to top 10 strongest APs; draw neighbors first, connected AP last on top
-                val displayedAps = networks.take(10).sortedBy {
+                // Always keep own connected AP + highlighted AP even in dense areas
+                val ownAp = networks.firstOrNull {
                     it.isConnected || (connected?.bssid != null && it.bssid.equals(connected.bssid, ignoreCase = true))
                 }
+                val highlightedAp = highlightedBssid?.let { bssid ->
+                    networks.firstOrNull { it.bssid.equals(bssid, ignoreCase = true) }
+                }
+                val pinnedAps = listOfNotNull(ownAp, highlightedAp).distinctBy { it.bssid.lowercase() }
+                val remainingSlots = (10 - pinnedAps.size).coerceAtLeast(0)
+                val otherNeighbors = networks
+                    .filter { ap -> pinnedAps.none { it.bssid.equals(ap.bssid, ignoreCase = true) } }
+                    .take(remainingSlots)
+                val displayedAps = (otherNeighbors + pinnedAps).sortedWith(
+                    compareBy<ScannedWifiAp> {
+                        it.isConnected || (connected?.bssid != null && it.bssid.equals(connected.bssid, ignoreCase = true))
+                    }.thenBy {
+                        highlightedBssid != null && it.bssid.equals(highlightedBssid, ignoreCase = true)
+                    }
+                )
 
                 val labeledPositions = mutableListOf<Pair<Float, Float>>()
 
                 displayedAps.forEachIndexed { index, ap ->
+                    val centerChannel = if (ap.channelWidthMhz >= 40) {
+                        ChannelUtils.centerChannelFromFreq(ap.centerFreq0Mhz, ap.channel, WifiBand.BAND_24_GHZ)
+                    } else {
+                        ap.channel.toFloat()
+                    }
                     val halfSpan = if (ap.channelWidthMhz >= 40) 4f else 2f
-                    val centerX = chToX(ap.channel.toFloat())
-                    val leftX = chToX(ap.channel - halfSpan)
-                    val rightX = chToX(ap.channel + halfSpan)
+                    val centerX = chToX(centerChannel)
+                    val leftX = chToX(centerChannel - halfSpan)
+                    val rightX = chToX(centerChannel + halfSpan)
                     val peakY = dbmToY(ap.rssiDbm)
 
                     val isOwn = ap.isConnected || (connected?.bssid != null && ap.bssid.equals(connected.bssid, ignoreCase = true))
-                    val strokeColor = if (isOwn) {
+                    val isHighlighted = highlightedBssid != null && ap.bssid.equals(highlightedBssid, ignoreCase = true)
+                    val dimFactor = if (highlightedBssid != null && !isHighlighted && !isOwn) 0.30f else 1f
+                    val baseStrokeColor = if (isOwn) {
                         goodColor
                     } else {
                         NeighborSpectrumPalette[index % NeighborSpectrumPalette.size]
                     }
+                    val strokeColor = baseStrokeColor.copy(alpha = baseStrokeColor.alpha * dimFactor)
 
                     val curve = Path().apply {
                         moveTo(leftX, baseY)
@@ -210,7 +290,13 @@ fun ChannelChartCanvas(
                         path = curve,
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                strokeColor.copy(alpha = if (isOwn) 0.28f else 0.14f),
+                                baseStrokeColor.copy(
+                                    alpha = when {
+                                        isOwn -> 0.28f
+                                        isHighlighted -> 0.24f
+                                        else -> 0.14f * dimFactor
+                                    }
+                                ),
                                 Color.Transparent
                             ),
                             startY = peakY,
@@ -220,17 +306,25 @@ fun ChannelChartCanvas(
                     drawPath(
                         path = curve,
                         color = strokeColor,
-                        style = Stroke(width = if (isOwn) 2.2.dp.toPx() else 1.3.dp.toPx())
+                        style = Stroke(
+                            width = when {
+                                isOwn || isHighlighted -> 2.4.dp.toPx()
+                                else -> 1.3.dp.toPx()
+                            }
+                        )
                     )
 
-                    // Inline peak SSID labels for own AP + up to 2 strongest non-overlapping neighbors
-                    val shouldLabel = isOwn || labeledPositions.size < 3
+                    val shouldLabel = isOwn || isHighlighted || labeledPositions.size < 3
                     if (shouldLabel && !ap.ssid.startsWith("(SSID")) {
                         val shortName = if (ap.ssid.length > 10) ap.ssid.take(9) + "…" else ap.ssid
                         val tagStyle = TextStyle(
-                            color = if (isOwn) goodColor else onSurfaceColor.copy(alpha = 0.78f),
+                            color = when {
+                                isOwn -> goodColor
+                                isHighlighted -> onSurfaceColor
+                                else -> onSurfaceColor.copy(alpha = 0.78f * dimFactor)
+                            },
                             fontSize = 9.5.sp,
-                            fontWeight = if (isOwn) FontWeight.Bold else FontWeight.Medium
+                            fontWeight = if (isOwn || isHighlighted) FontWeight.Bold else FontWeight.Medium
                         )
                         val measured = textMeasurer.measure(shortName, tagStyle)
                         val labelX = (centerX - measured.size.width / 2f)
@@ -240,7 +334,7 @@ fun ChannelChartCanvas(
                         val collides = labeledPositions.any { (lx, ly) ->
                             abs(lx - labelX) < 56.dp.toPx() && abs(ly - labelY) < 14.dp.toPx()
                         }
-                        if (!collides || isOwn) {
+                        if (!collides || isOwn || isHighlighted) {
                             labeledPositions += labelX to labelY
                             drawText(
                                 textLayoutResult = measured,
@@ -250,20 +344,25 @@ fun ChannelChartCanvas(
                     }
                 }
 
-                // Channel X-axis numbers 1..13
-                for (ch in 1..13) {
+                // Channel X-axis numbers 1..13 (or 14)
+                for (ch in 1..max24Channel) {
                     val x = chToX(ch.toFloat())
                     val isRec = ch == recommendedChannel
+                    val isSel = ch == selectedChannel
                     val label = "$ch"
-                    val style = if (isRec) highlightAxisStyle else axisStyle
+                    val style = when {
+                        isRec -> highlightAxisStyle
+                        isSel -> selectedAxisStyle
+                        else -> axisStyle
+                    }
                     val measured = textMeasurer.measure(label, style)
                     val labelTop = baseY + 5.dp.toPx()
 
-                    if (isRec) {
+                    if (isRec || isSel) {
                         val pillW = (measured.size.width + 8.dp.toPx()).coerceAtLeast(16.dp.toPx())
                         val pillH = measured.size.height + 3.dp.toPx()
                         drawRoundRect(
-                            color = goodColor.copy(alpha = 0.14f),
+                            color = if (isRec) goodColor.copy(alpha = 0.14f) else primaryColor.copy(alpha = 0.12f),
                             topLeft = Offset(x - pillW / 2f, labelTop - 1.5.dp.toPx()),
                             size = Size(pillW, pillH),
                             cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
@@ -276,17 +375,37 @@ fun ChannelChartCanvas(
                 }
             }
         } else {
-            // 5 GHz Spectrum Congestion Bars
+            // 5 GHz / 6 GHz Spectrum Congestion Bars
+            val axisHeightPx = remember(axisStyle) { textMeasurer.measure("165", axisStyle).size.height }
+            val dfsHeightPx = remember(dfsMicroStyle) { textMeasurer.measure("DFS", dfsMicroStyle).size.height }
+            val dynamicBottomPadDp = with(density) {
+                (axisHeightPx + dfsHeightPx).toDp() + 10.dp
+            }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(190.dp)
+                    .height(198.dp)
+                    .pointerInput(onSelectChannel, selectedChannel, scores) {
+                        if (onSelectChannel == null || scores.isEmpty()) return@pointerInput
+                        detectTapGestures { offset ->
+                            val leftPad = 30.dp.toPx()
+                            val rightPad = 8.dp.toPx()
+                            val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+                            if (offset.x in leftPad..(size.width - rightPad)) {
+                                val slotW = plotW / scores.size.coerceAtLeast(1)
+                                val idx = ((offset.x - leftPad) / slotW).toInt().coerceIn(0, scores.lastIndex)
+                                val tappedCh = scores[idx].channel
+                                onSelectChannel(if (tappedCh == selectedChannel) null else tappedCh)
+                            }
+                        }
+                    }
                     .semantics { contentDescription = chartDescription }
             ) {
                 val leftPad = 30.dp.toPx()
                 val rightPad = 8.dp.toPx()
                 val topPad = 14.dp.toPx()
-                val bottomPad = 28.dp.toPx()
+                val bottomPad = dynamicBottomPadDp.toPx()
                 val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
                 val plotH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
                 val baseY = topPad + plotH
@@ -312,24 +431,42 @@ fun ChannelChartCanvas(
                 val itemCount = scores.size.coerceAtLeast(1)
                 val slotW = plotW / itemCount
                 val barW = (slotW * 0.52f).coerceIn(8.dp.toPx(), 24.dp.toPx())
-                // 5 GHz has 25+ channels and 6 GHz even more. On a phone-width
-                // canvas, labelling every bar makes the numbers unreadable, so
-                // thin them out while always keeping the recommended and
-                // connected channels visible.
-                val labelStep = if (scores.size > 12) {
-                    kotlin.math.ceil(scores.size / 8f).toInt().coerceAtLeast(1)
-                } else {
-                    1
+                val minGapPx = 4.dp.toPx()
+
+                // Precompute priority labels (recommended, connected, selected) so non-priority
+                // labels never collide with them or with previously drawn labels.
+                val priorityRanges = mutableListOf<Pair<Float, Float>>()
+                scores.forEachIndexed { idx, score ->
+                    val isCurrent = score.channel == connected?.channel && connected?.band == band
+                    val isSelected = score.channel == selectedChannel
+                    if (score.isRecommended || isCurrent || isSelected) {
+                        val cx = leftPad + slotW * idx + slotW / 2f
+                        val style = if (score.isRecommended) highlightAxisStyle else selectedAxisStyle
+                        val w = textMeasurer.measure("${score.channel}", style).size.width
+                        priorityRanges += (cx - w / 2f - minGapPx) to (cx + w / 2f + minGapPx)
+                    }
                 }
+
+                var lastLabelRightPx = Float.NEGATIVE_INFINITY
 
                 scores.forEachIndexed { idx, score ->
                     val cx = leftPad + slotW * idx + slotW / 2f
                     val barH = ((score.congestionScore.coerceAtLeast(5)) / 100f) * plotH
                     val isCurrent = score.channel == connected?.channel && connected?.band == band
+                    val isSelected = score.channel == selectedChannel
                     val barColor = when {
                         score.isRecommended -> goodColor
                         isCurrent -> primaryColor
                         else -> semantic.colorFor(score.level).copy(alpha = 0.75f)
+                    }
+
+                    if (isSelected) {
+                        drawRoundRect(
+                            color = primaryColor.copy(alpha = 0.12f),
+                            topLeft = Offset(cx - slotW / 2f, topPad),
+                            size = Size(slotW, plotH),
+                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                        )
                     }
 
                     drawRoundRect(
@@ -339,19 +476,44 @@ fun ChannelChartCanvas(
                         cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
                     )
 
-                    val showLabel = score.isRecommended || isCurrent ||
-                        idx % labelStep == 0 || idx == scores.lastIndex
-                    if (showLabel) {
-                        val label = "${score.channel}"
-                        val style = if (score.isRecommended) highlightAxisStyle else axisStyle
-                        val measured = textMeasurer.measure(label, style)
+                    if (isSelected) {
+                        drawRoundRect(
+                            color = primaryColor,
+                            topLeft = Offset(cx - barW / 2f, baseY - barH),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                            style = Stroke(width = 1.5.dp.toPx())
+                        )
+                    }
+
+                    val isPriority = score.isRecommended || isCurrent || isSelected
+                    val label = "${score.channel}"
+                    val style = when {
+                        score.isRecommended -> highlightAxisStyle
+                        isSelected || isCurrent -> selectedAxisStyle
+                        else -> axisStyle
+                    }
+                    val measured = textMeasurer.measure(label, style)
+                    val labelLeft = cx - measured.size.width / 2f
+                    val labelRight = cx + measured.size.width / 2f
+                    val collidesWithPriority = !isPriority && priorityRanges.any { (pStart, pEnd) ->
+                        labelRight > pStart && labelLeft < pEnd
+                    }
+                    val fitsAfterPrevious = isPriority || (labelLeft >= lastLabelRightPx + minGapPx)
+
+                    if (fitsAfterPrevious && !collidesWithPriority) {
+                        lastLabelRightPx = labelRight
                         val labelTop = baseY + 4.dp.toPx()
 
-                        if (score.isRecommended) {
+                        if (score.isRecommended || isSelected) {
                             val pillW = (measured.size.width + 6.dp.toPx()).coerceAtLeast(18.dp.toPx())
                             val pillH = measured.size.height + 2.dp.toPx()
                             drawRoundRect(
-                                color = goodColor.copy(alpha = 0.14f),
+                                color = if (score.isRecommended) {
+                                    goodColor.copy(alpha = 0.14f)
+                                } else {
+                                    primaryColor.copy(alpha = 0.12f)
+                                },
                                 topLeft = Offset(cx - pillW / 2f, labelTop - 1.dp.toPx()),
                                 size = Size(pillW, pillH),
                                 cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
@@ -360,7 +522,7 @@ fun ChannelChartCanvas(
 
                         drawText(
                             textLayoutResult = measured,
-                            topLeft = Offset(cx - measured.size.width / 2f, labelTop)
+                            topLeft = Offset(labelLeft, labelTop)
                         )
 
                         if (score.isDfs && band == WifiBand.BAND_5_GHZ) {
@@ -376,26 +538,22 @@ fun ChannelChartCanvas(
         }
 
         // Compact legend row
-        Row(
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            LegendDot(
-                color = goodColor,
-                label = if (band == WifiBand.BAND_24_GHZ) "Wi-Fi Anda & Jalur Rekomendasi" else "Channel Rekomendasi"
-            )
-            Spacer(modifier = Modifier.width(14.dp))
-            LegendDot(
-                color = if (band == WifiBand.BAND_24_GHZ) NeighborSpectrumPalette[0] else surfaceColor.copy(alpha = 0f),
-                ringColor = if (band == WifiBand.BAND_24_GHZ) null else labelColor,
-                label = if (band == WifiBand.BAND_24_GHZ) {
-                    "Wi-Fi Tetangga"
-                } else {
-                    "Kepadatan (%)"
-                }
-            )
+            if (band == WifiBand.BAND_24_GHZ) {
+                LegendDot(color = goodColor, label = "Wi-Fi Anda")
+                LegendDot(color = Color.Transparent, ringColor = goodColor, label = "Rekomendasi")
+                LegendDot(color = NeighborSpectrumPalette[0], label = "Tetangga")
+            } else {
+                LegendDot(color = goodColor, label = "Rekomendasi")
+                LegendDot(color = primaryColor, label = "Channel Aktif")
+                LegendDot(color = semantic.weak.copy(alpha = 0.75f), label = "Padat")
+            }
         }
     }
 }
