@@ -116,14 +116,38 @@ class WifiRepository(private val context: Context) {
             context,
             Manifest.permission.ACCESS_FINE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
-        if (fineGranted) return LocationPermissionLevel.FINE
-
         val coarseGranted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.ACCESS_COARSE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
-        return if (coarseGranted) LocationPermissionLevel.COARSE_ONLY else LocationPermissionLevel.NONE
+
+        if (!fineGranted) {
+            return if (coarseGranted) {
+                LocationPermissionLevel.COARSE_ONLY
+            } else {
+                LocationPermissionLevel.NONE
+            }
+        }
+
+        // Android 13+ additionally gates WifiManager behind the nearby-devices
+        // permission. Treat a missing grant as "not ready" so the UI asks for
+        // it instead of silently returning an empty scan list.
+        if (requiresNearbyWifiDevices() && !hasNearbyWifiDevicesPermission()) {
+            return LocationPermissionLevel.NONE
+        }
+
+        return LocationPermissionLevel.FINE
     }
+
+    /** Android 13+ needs NEARBY_WIFI_DEVICES before any WifiManager call. */
+    fun requiresNearbyWifiDevices(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+    fun hasNearbyWifiDevicesPermission(): Boolean =
+        !requiresNearbyWifiDevices() || ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.NEARBY_WIFI_DEVICES
+        ) == PackageManager.PERMISSION_GRANTED
 
     fun isLocationEnabled(): Boolean {
         val lm = locationManager ?: return false
