@@ -8,13 +8,16 @@ import com.airwave.wifianalyzer.BuildConfig
 import com.airwave.wifianalyzer.data.LatencyTestProgress
 import com.airwave.wifianalyzer.data.NetworkHealthTester
 import com.airwave.wifianalyzer.data.ReportExporter
+import com.airwave.wifianalyzer.data.ScanHistoryStore
 import com.airwave.wifianalyzer.data.ScanTriggerResult
 import com.airwave.wifianalyzer.data.SettingsStore
+import com.airwave.wifianalyzer.data.SpeedTester
 import com.airwave.wifianalyzer.data.UpdateChecker
 import com.airwave.wifianalyzer.data.WalkTestStore
 import com.airwave.wifianalyzer.data.WifiRepository
 import com.airwave.wifianalyzer.data.WifiSnapshot
 import com.airwave.wifianalyzer.domain.ChannelAnalyzer
+import com.airwave.wifianalyzer.domain.RelativeTime
 import com.airwave.wifianalyzer.domain.Troubleshooter
 import com.airwave.wifianalyzer.domain.model.AppSettings
 import com.airwave.wifianalyzer.domain.model.AppUpdateInfo
@@ -23,8 +26,11 @@ import com.airwave.wifianalyzer.domain.model.ConnectedWifiInfo
 import com.airwave.wifianalyzer.domain.model.LatencyProbeResult
 import com.airwave.wifianalyzer.domain.model.LocationPermissionLevel
 import com.airwave.wifianalyzer.domain.model.OptimizationSnapshot
+import com.airwave.wifianalyzer.domain.model.ScanHistoryEntry
 import com.airwave.wifianalyzer.domain.model.ScannedWifiAp
 import com.airwave.wifianalyzer.domain.model.SignalSample
+import com.airwave.wifianalyzer.domain.model.SpeedTestProgress
+import com.airwave.wifianalyzer.domain.model.SpeedTestResult
 import com.airwave.wifianalyzer.domain.model.ThemePreference
 import com.airwave.wifianalyzer.domain.model.UnifiedDiagnosis
 import com.airwave.wifianalyzer.domain.model.UpdateCheckResult
@@ -68,7 +74,16 @@ data class AirWaveUiState(
     val latencyResult: LatencyProbeResult? = null,
     /** Gateway the current latency result belongs to, so stale pings are not reused. */
     val latencyGatewayIp: String? = null,
+    val latencyTestedAtMillis: Long? = null,
+    /** Human-readable age of [latencyResult], refreshed by the 5 s label ticker. */
+    val latencyResultAge: String? = null,
+    val isTestingSpeed: Boolean = false,
+    val speedProgress: SpeedTestProgress? = null,
+    val speedResult: SpeedTestResult? = null,
+    val speedTestedAtMillis: Long? = null,
+    val speedResultAge: String? = null,
     val signalHistory: List<SignalSample> = emptyList(),
+    val scanHistory: List<ScanHistoryEntry> = emptyList(),
     val walkTestPoints: List<WalkTestPoint> = emptyList(),
     val isRecordingWalkPoint: Boolean = false,
     val updateInfo: AppUpdateInfo? = null,
@@ -97,6 +112,8 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
     private val updateChecker = UpdateChecker(application.applicationContext)
     private val walkTestStore = WalkTestStore(application.applicationContext)
     private val settingsStore = SettingsStore(application.applicationContext)
+    private val scanHistoryStore = ScanHistoryStore(application.applicationContext)
+    private val speedTester = SpeedTester()
 
     private val _uiState = MutableStateFlow(AirWaveUiState())
     val uiState: StateFlow<AirWaveUiState> = _uiState.asStateFlow()
@@ -105,6 +122,8 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
     val events = _events.asSharedFlow()
 
     private var latencyJob: Job? = null
+    private var speedJob: Job? = null
+    private var autoRefreshJob: Job? = null
     private var observeJob: Job? = null
     private var signalPollJob: Job? = null
     private var downloadJob: Job? = null
@@ -114,12 +133,13 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
-            val (points, settings, before, supports6Ghz) = withContext(Dispatchers.IO) {
+            val (points, settings, before, supports6Ghz, history) = withContext(Dispatchers.IO) {
                 InitialLoad(
                     points = walkTestStore.load(),
                     settings = settingsStore.loadSettings(),
                     before = settingsStore.loadBeforeSnapshot(),
-                    supports6Ghz = repository.is6GhzSupported()
+                    supports6Ghz = repository.is6GhzSupported(),
+                    scanHistory = scanHistoryStore.load()
                 )
             }
             _uiState.update {
@@ -127,7 +147,8 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                     walkTestPoints = points,
                     settings = settings,
                     beforeSnapshot = before,
-                    is6GhzHardwareSupported = supports6Ghz
+                    is6GhzHardwareSupported = supports6Ghz,
+                    scanHistory = history
                 )
             }
         }
@@ -140,6 +161,16 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                         lastUpdatedLabel = formatLastUpdated(
                             state.lastScanUpdatedMillis,
                             state.scanResults.isNotEmpty()
+                        ),
+                        // Result ages tick along with the "last updated" label so
+                        // "Tes 3 menit lalu" stays truthful without extra timers.
+                        latencyResultAge = RelativeTime.age(
+                            System.currentTimeMillis(),
+                            state.latencyTestedAtMillis
+                        ),
+                        speedResultAge = RelativeTime.age(
+                            System.currentTimeMillis(),
+                            state.speedTestedAtMillis
                         )
                     )
                 }
@@ -203,6 +234,8 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+        // Opt-in periodic scan; starts only while observation is active.
+        syncAutoRefreshJob()
     }
 
     fun stopWifiObservation() {
@@ -210,6 +243,8 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
         observeJob = null
         signalPollJob?.cancel()
         signalPollJob = null
+        autoRefreshJob?.cancel()
+        autoRefreshJob = null
     }
 
     fun onResumeRefresh() {
@@ -324,6 +359,8 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                         latencyProgress = null,
                         latencyResult = result,
                         latencyGatewayIp = gatewayIp,
+                        latencyTestedAtMillis = System.currentTimeMillis(),
+                        latencyResultAge = "baru saja",
                         unifiedDiagnosis = Troubleshooter.diagnose(
                             connected = state.connected,
                             analysis = connectedBandAnalysis,
@@ -359,6 +396,89 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                 latencyProgress = null
             )
         }
+    }
+
+    fun runSpeedTest() {
+        if (_uiState.value.isTestingSpeed) return
+        speedJob?.cancel()
+        speedJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isTestingSpeed = true,
+                    speedProgress = SpeedTestProgress("Menyiapkan tes…", 0f)
+                )
+            }
+            try {
+                val result = speedTester.run { progress ->
+                    _uiState.update { it.copy(speedProgress = progress) }
+                }
+                _uiState.update {
+                    it.copy(
+                        isTestingSpeed = false,
+                        speedProgress = null,
+                        speedResult = result,
+                        speedTestedAtMillis = System.currentTimeMillis(),
+                        speedResultAge = "baru saja"
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(isTestingSpeed = false, speedProgress = null)
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isTestingSpeed = false,
+                        speedProgress = null,
+                        actionMessage = "Tes kecepatan gagal: " +
+                            (e.message ?: "tidak bisa menghubungi server tes.")
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelSpeedTest() {
+        speedJob?.cancel()
+        speedJob = null
+        _uiState.update {
+            it.copy(isTestingSpeed = false, speedProgress = null)
+        }
+    }
+
+    /** Persists and applies the opt-in periodic scan. */
+    fun setAutoRefreshEnabled(enabled: Boolean) {
+        val updated = _uiState.value.settings.copy(autoRefreshEnabled = enabled)
+        viewModelScope.launch(Dispatchers.IO) { settingsStore.saveSettings(updated) }
+        _uiState.update { it.copy(settings = updated) }
+        syncAutoRefreshJob()
+    }
+
+    /**
+     * Starts/stops the periodic scan. One scan per minute stays under Android's
+     * 4-per-2-minutes foreground throttle; a rejection stays silent because the
+     * regular banners already explain why.
+     */
+    private fun syncAutoRefreshJob() {
+        if (!_uiState.value.settings.autoRefreshEnabled || observeJob?.isActive != true) {
+            autoRefreshJob?.cancel()
+            autoRefreshJob = null
+            return
+        }
+        if (autoRefreshJob?.isActive == true) return
+        autoRefreshJob = viewModelScope.launch {
+            while (true) {
+                delay(AUTO_REFRESH_INTERVAL_MS)
+                runCatching {
+                    withContext(Dispatchers.IO) { repository.triggerScan() }
+                }
+            }
+        }
+    }
+
+    fun clearScanHistory() {
+        scanHistoryStore.clear()
+        _uiState.update { it.copy(scanHistory = emptyList()) }
     }
 
     fun checkForUpdates() {
@@ -699,6 +819,10 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
             latencyJob?.cancel()
             latencyJob = null
             latencyConnectionSig = null
+            // A speed test measures the *current* link; results from the old
+            // network must not linger after switching Wi-Fi networks.
+            speedJob?.cancel()
+            speedJob = null
         }
 
         val connectedBand = snapshot.connected?.band
@@ -728,6 +852,22 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
 
         val now = System.currentTimeMillis()
         val cutoff = now - SIGNAL_HISTORY_WINDOW_MS
+        val newScanMillis = updatedMillis?.takeIf { millis ->
+            millis != previous.lastScanUpdatedMillis && snapshot.scanResults.isNotEmpty()
+        }
+        val scanHistory = if (newScanMillis != null) {
+            scanHistoryStore.append(
+                ScanHistoryEntry(
+                    timestampMillis = newScanMillis,
+                    apCount = snapshot.scanResults.size,
+                    connectedSsid = snapshot.connected?.ssid,
+                    connectedRssiDbm = snapshot.connected?.rssiDbm,
+                    connectedChannel = snapshot.connected?.channel
+                )
+            )
+        } else {
+            previous.scanHistory
+        }
         val history = when {
             snapshot.connected == null -> emptyList()
             networkChanged -> listOf(SignalSample(now, snapshot.connected.rssiDbm))
@@ -765,7 +905,15 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                 latencyProgress = if (networkChanged) null else state.latencyProgress,
                 latencyResult = if (networkChanged) null else state.latencyResult,
                 latencyGatewayIp = if (networkChanged) null else state.latencyGatewayIp,
+                latencyTestedAtMillis = if (networkChanged) null else state.latencyTestedAtMillis,
+                latencyResultAge = if (networkChanged) null else state.latencyResultAge,
+                isTestingSpeed = if (networkChanged) false else state.isTestingSpeed,
+                speedProgress = if (networkChanged) null else state.speedProgress,
+                speedResult = if (networkChanged) null else state.speedResult,
+                speedTestedAtMillis = if (networkChanged) null else state.speedTestedAtMillis,
+                speedResultAge = if (networkChanged) null else state.speedResultAge,
                 signalHistory = history,
+                scanHistory = scanHistory,
                 unifiedDiagnosis = Troubleshooter.diagnose(
                     connected = snapshot.connected,
                     analysis = connectedBandAnalysis,
@@ -807,33 +955,22 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
         ).joinToString("|")
     }
 
-    private fun formatLastUpdated(timestampMillis: Long?, hasScanData: Boolean): String {
-        if (timestampMillis == null) {
-            return if (hasScanData) {
-                "Terakhir diperbarui: waktu pindai tidak tersedia"
-            } else {
-                "Terakhir diperbarui: belum ada data pindai"
-            }
-        }
-        val elapsedSec = ((System.currentTimeMillis() - timestampMillis) / 1000L).coerceAtLeast(0L)
-        return when {
-            elapsedSec < 5 -> "Terakhir diperbarui: baru saja"
-            elapsedSec < 60 -> "Terakhir diperbarui: $elapsedSec detik lalu"
-            elapsedSec < 3600 -> "Terakhir diperbarui: ${elapsedSec / 60} menit lalu"
-            else -> "Terakhir diperbarui: ${elapsedSec / 3600} jam lalu"
-        }
-    }
+    private fun formatLastUpdated(timestampMillis: Long?, hasScanData: Boolean): String =
+        RelativeTime.lastUpdated(System.currentTimeMillis(), timestampMillis, hasScanData)
 
     private data class InitialLoad(
         val points: List<WalkTestPoint>,
         val settings: AppSettings,
         val before: OptimizationSnapshot?,
-        val supports6Ghz: Boolean
+        val supports6Ghz: Boolean,
+        val scanHistory: List<ScanHistoryEntry>
     )
 
     private companion object {
         const val SIGNAL_POLL_INTERVAL_MS = 3_000L
         const val SIGNAL_HISTORY_WINDOW_MS = 180_000L
         const val WALK_PING_FRESHNESS_MS = 20_000L
+        /** Periodic scan interval while auto-refresh is enabled. */
+        const val AUTO_REFRESH_INTERVAL_MS = 60_000L
     }
 }

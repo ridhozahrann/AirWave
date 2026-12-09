@@ -262,6 +262,8 @@ fun AirWaveApp(
                 state = state,
                 onRunLatencyTest = viewModel::runLatencyTest,
                 onCancelLatencyTest = viewModel::cancelLatencyTest,
+                onRunSpeedTest = viewModel::runSpeedTest,
+                onCancelSpeedTest = viewModel::cancelSpeedTest,
                 onExplain = { activeExplanation = it },
                 onRequestPermission = onRequestPermission,
                 onOpenAppSettings = onOpenAppSettings,
@@ -283,6 +285,7 @@ fun AirWaveApp(
                 onSelectBand = viewModel::selectBand,
                 onRefreshScan = viewModel::requestWifiScan,
                 onExportCsv = viewModel::exportCsv,
+                onClearScanHistory = viewModel::clearScanHistory,
                 onExplain = { activeExplanation = it },
                 onRequestPermission = onRequestPermission,
                 onOpenAppSettings = onOpenAppSettings,
@@ -412,6 +415,7 @@ fun AirWaveApp(
             onSelectTheme = viewModel::setThemePreference,
             onSaveCustomHost = viewModel::setCustomPingHost,
             onToggleHideUnsupported6Ghz = viewModel::setHideUnsupported6Ghz,
+            onToggleAutoRefresh = viewModel::setAutoRefreshEnabled,
             onCheckForUpdates = viewModel::checkForUpdates,
             onDismiss = { showSettingsSheet = false }
         )
@@ -425,6 +429,7 @@ private fun SettingsAndAboutSheet(
     onSelectTheme: (ThemePreference) -> Unit,
     onSaveCustomHost: (String) -> Unit,
     onToggleHideUnsupported6Ghz: (Boolean) -> Unit,
+    onToggleAutoRefresh: (Boolean) -> Unit,
     onCheckForUpdates: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -560,6 +565,31 @@ private fun SettingsAndAboutSheet(
                 Switch(
                     checked = state.settings.hideUnsupported6Ghz,
                     onCheckedChange = onToggleHideUnsupported6Ghz
+                )
+            }
+
+            // Opt-in periodic scan (one scan per minute while the app is open)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Pindai Otomatis",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Perbarui daftar Wi-Fi sekitar setiap menit saat aplikasi terbuka.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Switch(
+                    checked = state.settings.autoRefreshEnabled,
+                    onCheckedChange = onToggleAutoRefresh
                 )
             }
 

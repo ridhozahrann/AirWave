@@ -7,6 +7,7 @@ import com.airwave.wifianalyzer.domain.model.LatencyProbeResult
 import com.airwave.wifianalyzer.domain.model.PlainExplanation
 import com.airwave.wifianalyzer.domain.model.RoamingSuggestion
 import com.airwave.wifianalyzer.domain.model.SignalQuality
+import com.airwave.wifianalyzer.domain.model.SpeedTestResult
 import com.airwave.wifianalyzer.domain.model.WifiBand
 import java.util.Locale
 
@@ -80,9 +81,14 @@ object PlainLanguageAdvisor {
             WifiBand.UNKNOWN -> "Pita frekuensi belum bisa dikenali dari perangkat ini."
         }
         val channelText = if (info.channel > 0) "Channel ${info.channel}" else "Channel tidak diketahui"
+        val shortSummary = if (info.frequencyMhz > 0) {
+            "${info.frequencyMhz} MHz berarti Anda berada di pita ${info.band.label}, $channelText. $bandNote"
+        } else {
+            "Frekuensi Wi-Fi belum terbaca dari sistem — pindai ulang atau pastikan izin lokasi presisi aktif. $bandNote"
+        }
         return PlainExplanation(
-            title = "Frekuensi (${info.frequencyMhz} MHz)",
-            shortSummary = "${info.frequencyMhz} MHz berarti Anda berada di pita ${info.band.label}, $channelText. $bandNote",
+            title = if (info.frequencyMhz > 0) "Frekuensi (${info.frequencyMhz} MHz)" else "Frekuensi",
+            shortSummary = shortSummary,
             analogy = "Frekuensi itu seperti jenis jalan: 2.4 GHz jalan kampung yang panjang dan banyak persimpangan, 5 GHz jalan tol dalam kota, dan 6 GHz jalan tol baru yang masih sangat kosong.",
             actionTips = listOf(
                 "Dekat router: pilih 5 GHz atau 6 GHz untuk kecepatan dan ping terbaik.",
@@ -110,6 +116,42 @@ object PlainLanguageAdvisor {
                 "Jika alamat ini tidak bisa dibuka, cek kembali bahwa HP masih terhubung ke Wi-Fi router tersebut."
             ),
             glossaryId = "change_channel"
+        )
+    }
+
+    fun explainLocalAddress(info: ConnectedWifiInfo?): PlainExplanation {
+        val ip = info?.ipAddress
+        val summary = if (ip.isNullOrBlank()) {
+            "Alamat IP HP Anda di jaringan Wi-Fi belum terdeteksi. Biasanya muncul setelah HP benar-benar mendapat alamat dari router."
+        } else {
+            "HP Anda punya alamat $ip di jaringan lokal. Angka ini dipakai router untuk mengirim balik data ke HP Anda."
+        }
+        return PlainExplanation(
+            title = "IP Lokal HP",
+            shortSummary = summary,
+            analogy = "Seperti nomor kamar di hotel yang sama: router adalah lobi, dan setiap HP punya nomor kamar sendiri agar kiriman data tidak nyasar.",
+            actionTips = listOf(
+                "Alamat ini biasanya berakhiran angka besar (mis. 192.168.1.25) dan bisa berubah setiap kali HP tersambung ulang.",
+                "Jika IP Anda sama persis dengan IP HP lain, keduanya bisa saling merebut koneksi — restart Wi-Fi HP atau router untuk memperbaikinya."
+            )
+        )
+    }
+
+    fun explainDns(info: ConnectedWifiInfo?): PlainExplanation {
+        val dns = info?.dnsServers?.takeIf { it.isNotEmpty() }?.joinToString(", ")
+        val summary = if (dns == null) {
+            "DNS belum terbaca dari router. DNS menerjemahkan nama situs (mis. google.com) menjadi alamat IP."
+        } else {
+            "Android memakai DNS $dns untuk menerjemahkan nama situs menjadi alamat IP."
+        }
+        return PlainExplanation(
+            title = "Server DNS",
+            shortSummary = summary,
+            analogy = "DNS seperti buku telepon internet: Anda menyebut nama 'toko', lalu buku itu memberi nomor telepon (alamat IP) yang bisa dihubungi.",
+            actionTips = listOf(
+                "Jika halaman web lambat dibuka padahal sinyal kuat, DNS router bisa jadi penyebabnya — coba ganti ke DNS publik seperti 1.1.1.1 di setelan router.",
+                "Angka ini normalnya sama dengan alamat router Anda karena router yang membagikan DNS saat menyambung."
+            )
         )
     }
 
@@ -319,6 +361,81 @@ object PlainLanguageAdvisor {
                 "Untuk koneksi paling stabil di tempat padat, utamakan router dan perangkat berstandar Wi-Fi 5 atau Wi-Fi 6 ke atas."
             ),
             glossaryId = "wifi_standards"
+        )
+    }
+
+    fun explainDownloadSpeed(result: SpeedTestResult?): PlainExplanation {
+        val down = result?.downloadMbps ?: Double.NaN
+        val summary = when {
+            result == null ->
+                "Kecepatan unduh menunjukkan seberapa cepat HP menarik data dari internet — dasar untuk nonton, unduh, dan buka halaman."
+            down < 1.0 ->
+                "Unduh nyaris gagal (${"%.1f".format(Locale.ROOT, down)} Mbps). Sinyal terlalu lemah atau server tes terblokir; coba dekat ke router lalu ulangi."
+            down < 10.0 ->
+                "Unduh lambat (${"%.1f".format(Locale.ROOT, down)} Mbps). Cukup untuk chat, tapi nonton video HD dan unduh file bisa tersendat."
+            down < 25.0 ->
+                "Unduh sedang (${"%.1f".format(Locale.ROOT, down)} Mbps). Nyaman untuk streaming HD dan kerja daring."
+            else ->
+                "Unduh sangat lega (${"%.1f".format(Locale.ROOT, down)} Mbps). Streaming 4K dan unduh file besar lancar."
+        }
+        return PlainExplanation(
+            title = "Kecepatan Unduh",
+            shortSummary = summary,
+            analogy = "Seperti keran air: unduh adalah air yang mengalir dari internet ke HP Anda. Kran besar (Mbps tinggi) mengisi gelas lebih cepat.",
+            actionTips = listOf(
+                "Angka ini dipengaruhi paket internet Anda, bukan cuma Wi-Fi — bandingkan dengan kecepatan yang dijanjikan penyedia internet.",
+                "Jika jauh di bawah paket langganan, ulangi tes sambil berdiri dekat router untuk memisahkan masalah Wi-Fi vs ISP."
+            )
+        )
+    }
+
+    fun explainUploadSpeed(result: SpeedTestResult?): PlainExplanation {
+        val up = result?.uploadMbps ?: Double.NaN
+        val summary = when {
+            result == null ->
+                "Kecepatan unggah menunjukkan seberapa cepat HP mengirim data ke internet — penting untuk video call dan kirim file."
+            up < 1.0 ->
+                "Unggah nyaris gagal (${"%.1f".format(Locale.ROOT, up)} Mbps). Video call dan kirim file akan sangat tersendat."
+            up < 5.0 ->
+                "Unggah lambat (${"%.1f".format(Locale.ROOT, up)} Mbps). Video call bisa pecah dan unggah foto lama selesai."
+            up < 10.0 ->
+                "Unggah cukup (${"%.1f".format(Locale.ROOT, up)} Mbps). Video call dan berbagi file lancar."
+            else ->
+                "Unggah sangat lega (${"%.1f".format(Locale.ROOT, up)} Mbps). Live streaming dan kirim file besar tanpa hambatan."
+        }
+        return PlainExplanation(
+            title = "Kecepatan Unggah",
+            shortSummary = summary,
+            analogy = "Kebalikan dari keran: unggah adalah air yang Anda siram keluar ke internet. Saluran sempit membuat video call Anda sendiri yang tersendat.",
+            actionTips = listOf(
+                "Unggah biasanya lebih lambat dari unduh pada hampir semua paket internet — itu normal.",
+                "Jika unggah jatuh saat orang lain memakai Wi-Fi, kurangi jumlah perangkat yang streaming sekaligus."
+            )
+        )
+    }
+
+    fun explainSpeedLatency(result: SpeedTestResult?): PlainExplanation {
+        val latency = result?.latencyMs
+        val summary = when {
+            result == null ->
+                "Latensi tes kecepatan adalah waktu yang dibutuhkan untuk menyambung ke server tes."
+            latency == null ->
+                "Server tes tidak bisa disambung — bisa jadi internet terputus atau firewall memblokir koneksi."
+            latency <= 40.0 ->
+                "Latensi rendah (${"%.1f".format(Locale.ROOT, latency)} ms). Respon cepat untuk game dan video call."
+            latency <= 90.0 ->
+                "Latensi sedang (${"%.1f".format(Locale.ROOT, latency)} ms). Masih nyaman untuk browsing dan nonton."
+            else ->
+                "Latensi tinggi (${"%.1f".format(Locale.ROOT, latency)} ms). Koneksi terasa lambat merespons meski unduhan cepat."
+        }
+        return PlainExplanation(
+            title = "Latensi (Waktu Sambung)",
+            shortSummary = summary,
+            analogy = "Seperti mengetuk pintu: latensi adalah lama sampai ada yang menjawab, bukan lebar pintunya. Latensi tinggi membuat tombol 'muat ulang' terasa lambat.",
+            actionTips = listOf(
+                "Latensi ke server tes berbeda dengan ping router di panel Tes Koneksi — panel itu mengukur jalur lokal Anda.",
+                "Latensi tinggi yang datang tiba-tiba sering berarti jaringan sedang ramai atau sinyal melemah."
+            )
         )
     }
 

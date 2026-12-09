@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.airwave.wifianalyzer.domain.ChannelUtils
 import com.airwave.wifianalyzer.domain.OuiLookup
 import com.airwave.wifianalyzer.domain.PlainLanguageAdvisor
+import com.airwave.wifianalyzer.domain.SecurityAnalyzer
 import com.airwave.wifianalyzer.domain.model.ChannelAnalysisResult
 import com.airwave.wifianalyzer.domain.model.ChannelScore
 import com.airwave.wifianalyzer.domain.model.ConfigWarning
@@ -73,6 +74,7 @@ import com.airwave.wifianalyzer.ui.components.LeftAccentStrip
 import com.airwave.wifianalyzer.ui.components.LocationPermissionCard
 import com.airwave.wifianalyzer.ui.components.LocationServiceOffBanner
 import com.airwave.wifianalyzer.ui.components.PreciseLocationCard
+import com.airwave.wifianalyzer.ui.components.ScanHistoryCard
 import com.airwave.wifianalyzer.ui.components.SectionEyebrow
 import com.airwave.wifianalyzer.ui.components.WifiDisabledCard
 import com.airwave.wifianalyzer.ui.theme.LocalSemanticColors
@@ -97,6 +99,7 @@ fun ChannelScreen(
     onSelectBand: (WifiBand) -> Unit,
     onRefreshScan: () -> Unit,
     onExportCsv: () -> Unit,
+    onClearScanHistory: () -> Unit,
     onExplain: (PlainExplanation) -> Unit,
     onRequestPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
@@ -269,6 +272,23 @@ fun ChannelScreen(
                 item(key = "warnings") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         analysis.warnings.forEach { warning ->
+                            WarningStrip(warning = warning)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+            }
+
+            // Neighbour-only security posture. The connected network's own
+            // security warning already comes from analysis.warnings above.
+            val securityWarnings = SecurityAnalyzer.neighbourWarnings(
+                state.scanResults,
+                state.connected
+            )
+            if (securityWarnings.isNotEmpty()) {
+                item(key = "security_warnings") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        securityWarnings.forEach { warning ->
                             WarningStrip(warning = warning)
                         }
                     }
@@ -505,6 +525,15 @@ fun ChannelScreen(
                             onCopyBssid = { onCopyText("BSSID", ap.bssid) }
                         )
                     }
+                }
+            }
+
+            if (state.scanHistory.isNotEmpty()) {
+                item(key = "scan_history") {
+                    ScanHistoryCard(
+                        entries = state.scanHistory,
+                        onClear = onClearScanHistory
+                    )
                 }
             }
         }

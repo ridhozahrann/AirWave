@@ -178,5 +178,7 @@ enum class ThemePreference {
 data class AppSettings(
     val theme: ThemePreference = ThemePreference.SYSTEM,
     val customPingHost: String = "",
-    val hideUnsupported6Ghz: Boolean = true
+    val hideUnsupported6Ghz: Boolean = true,
+    /** Opt-in periodic scan every minute while the app is visible. */
+    val autoRefreshEnabled: Boolean = false
 )

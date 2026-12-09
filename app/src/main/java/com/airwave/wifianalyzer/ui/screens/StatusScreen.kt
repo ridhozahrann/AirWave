@@ -67,13 +67,17 @@ import com.airwave.wifianalyzer.domain.ChannelUtils
 import com.airwave.wifianalyzer.domain.LatencyThresholds
 import com.airwave.wifianalyzer.domain.OuiLookup
 import com.airwave.wifianalyzer.domain.PlainLanguageAdvisor
+import com.airwave.wifianalyzer.domain.SecurityAnalyzer
 import com.airwave.wifianalyzer.domain.model.ChannelAnalysisResult
+import com.airwave.wifianalyzer.domain.model.ConfigWarning
 import com.airwave.wifianalyzer.domain.model.ConnectedWifiInfo
 import com.airwave.wifianalyzer.domain.model.LatencyProbeResult
 import com.airwave.wifianalyzer.domain.model.LocationPermissionLevel
 import com.airwave.wifianalyzer.domain.model.OptimizationSnapshot
 import com.airwave.wifianalyzer.domain.model.PlainExplanation
 import com.airwave.wifianalyzer.domain.model.SignalQuality
+import com.airwave.wifianalyzer.domain.model.SpeedTestProgress
+import com.airwave.wifianalyzer.domain.model.SpeedTestResult
 import com.airwave.wifianalyzer.domain.model.SignalSample
 import com.airwave.wifianalyzer.domain.model.UnifiedDiagnosis
 import com.airwave.wifianalyzer.domain.model.WifiBand
@@ -99,6 +103,8 @@ fun StatusScreen(
     state: AirWaveUiState,
     onRunLatencyTest: () -> Unit,
     onCancelLatencyTest: () -> Unit,
+    onRunSpeedTest: () -> Unit,
+    onCancelSpeedTest: () -> Unit,
     onExplain: (PlainExplanation) -> Unit,
     onRequestPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
@@ -215,6 +221,17 @@ fun StatusScreen(
                     )
                 }
 
+                val securityWarnings = SecurityAnalyzer.connectedWarnings(connected)
+                if (securityWarnings.isNotEmpty()) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            securityWarnings.forEach { warning ->
+                                ConnectedSecurityStrip(warning = warning)
+                            }
+                        }
+                    }
+                }
+
                 state.unifiedDiagnosis?.let { diag ->
                     item {
                         UnifiedDiagnosisCard(diagnosis = diag)
@@ -287,10 +304,21 @@ fun StatusScreen(
                             isRunning = state.isTestingLatency,
                             progress = state.latencyProgress,
                             result = state.latencyResult,
+                            resultAge = state.latencyResultAge,
                             gatewayIp = connected.gatewayIp,
                             customTarget = state.settings.customPingHost,
                             onRunTest = onRunLatencyTest,
                             onCancelTest = onCancelLatencyTest,
+                            onExplain = onExplain
+                        )
+                        SectionEyebrow(text = "Kecepatan Internet")
+                        SpeedTestPanel(
+                            isRunning = state.isTestingSpeed,
+                            progress = state.speedProgress,
+                            result = state.speedResult,
+                            resultAge = state.speedResultAge,
+                            onRunTest = onRunSpeedTest,
+                            onCancelTest = onCancelSpeedTest,
                             onExplain = onExplain
                         )
                     }
@@ -1061,7 +1089,8 @@ private fun NetworkTelemetryGrid(
                         label = "IP Lokal HP",
                         value = connected.ipAddress ?: "—",
                         copyValue = connected.ipAddress,
-                        onCopy = { ip -> onCopyText("IP Lokal", ip) }
+                        onCopy = { ip -> onCopyText("IP Lokal", ip) },
+                        onClick = { onExplain(PlainLanguageAdvisor.explainLocalAddress(connected)) }
                     )
 
                     val vendor = OuiLookup.vendorFor(connected.bssid)
@@ -1079,7 +1108,8 @@ private fun NetworkTelemetryGrid(
 
                     DetailRow(
                         label = "Server DNS",
-                        value = connected.dnsServers.joinToString(", ").ifBlank { "—" }
+                        value = connected.dnsServers.joinToString(", ").ifBlank { "—" },
+                        onClick = { onExplain(PlainLanguageAdvisor.explainDns(connected)) }
                     )
 
                     Spacer(modifier = Modifier.height(6.dp))
@@ -1144,6 +1174,7 @@ private fun HealthTestPanel(
     isRunning: Boolean,
     progress: LatencyTestProgress?,
     result: LatencyProbeResult?,
+    resultAge: String?,
     gatewayIp: String?,
     customTarget: String,
     onRunTest: () -> Unit,
@@ -1174,7 +1205,11 @@ private fun HealthTestPanel(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Router ${gatewayIp ?: "otomatis"} vs $targetLabel",
+                            text = if (result != null && resultAge != null) {
+                                "Terakhir tes: $resultAge · Router ${gatewayIp ?: "otomatis"}"
+                            } else {
+                                "Router ${gatewayIp ?: "otomatis"} vs $targetLabel"
+                            },
                             style = MaterialTheme.typography.bodySmall.monoTabular(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1395,6 +1430,178 @@ private fun HealthTestPanel(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+private fun SpeedTestPanel(
+    isRunning: Boolean,
+    progress: SpeedTestProgress?,
+    result: SpeedTestResult?,
+    resultAge: String?,
+    onRunTest: () -> Unit,
+    onCancelTest: () -> Unit,
+    onExplain: (PlainExplanation) -> Unit
+) {
+    val semantic = LocalSemanticColors.current
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Tes Kecepatan Unduh & Unggah",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (result != null && resultAge != null) {
+                                "Terakhir tes: $resultAge"
+                            } else {
+                                "Server Cloudflare · ±29 MB per tes"
+                            },
+                            style = MaterialTheme.typography.bodySmall.monoTabular(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    if (isRunning) {
+                        OutlinedButton(
+                            onClick = onCancelTest,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("Batalkan")
+                        }
+                    } else {
+                        Button(
+                            onClick = onRunTest,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(if (result == null) "Mulai Tes" else "Tes Ulang")
+                        }
+                    }
+                }
+
+                if (isRunning && progress != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    LinearProgressIndicator(
+                        progress = { progress.fraction.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp),
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = progress.phase,
+                        style = MaterialTheme.typography.bodySmall.monoTabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else if (result == null) {
+                    // Be honest about the cost up front: the probe moves ~29 MB.
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Mengunduh ±25 MB dan mengunggah ±4 MB. Jalankan lewat Wi-Fi, bukan paket data.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        if (result != null) {
+            val downQuality = ChannelUtils.downloadToQuality(result.downloadMbps)
+            LeftAccentStrip(accentColor = semantic.colorFor(downQuality)) {
+                Text(
+                    text = speedVerdict(result.downloadMbps),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = semantic.colorFor(downQuality)
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Terakhir diukur ${resultAge ?: "baru saja"} · ±29 MB data terpakai.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                ) {
+                    MetricWithPlainInfo(
+                        label = "Unduh",
+                        technicalValue = "%.1f Mbps".format(Locale.ROOT, result.downloadMbps),
+                        plainSummary = when (downQuality) {
+                            SignalQuality.GOOD -> "Lancar untuk 4K."
+                            SignalQuality.MODERATE -> "Cukup untuk HD."
+                            SignalQuality.WEAK -> "Lambat untuk HD."
+                        },
+                        quality = downQuality,
+                        explanation = PlainLanguageAdvisor.explainDownloadSpeed(result),
+                        onExplain = onExplain,
+                        modifier = Modifier.weight(1f)
+                    )
+                    VerticalDivider(
+                        modifier = Modifier.fillMaxHeight(),
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
+                    MetricWithPlainInfo(
+                        label = "Unggah",
+                        technicalValue = "%.1f Mbps".format(Locale.ROOT, result.uploadMbps),
+                        plainSummary = when (ChannelUtils.uploadToQuality(result.uploadMbps)) {
+                            SignalQuality.GOOD -> "Video call lancar."
+                            SignalQuality.MODERATE -> "Video call cukup."
+                            SignalQuality.WEAK -> "Video call tersendat."
+                        },
+                        quality = ChannelUtils.uploadToQuality(result.uploadMbps),
+                        explanation = PlainLanguageAdvisor.explainUploadSpeed(result),
+                        onExplain = onExplain,
+                        modifier = Modifier.weight(1f)
+                    )
+                    VerticalDivider(
+                        modifier = Modifier.fillMaxHeight(),
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
+                    MetricWithPlainInfo(
+                        label = "Latensi",
+                        technicalValue = result.latencyMs?.let {
+                            "%.0f ms".format(Locale.ROOT, it)
+                        } ?: "—",
+                        plainSummary = when {
+                            result.latencyMs == null -> "Server tidak terjangkau."
+                            result.latencyMs <= 40.0 -> "Respon cepat."
+                            result.latencyMs <= 90.0 -> "Respon sedang."
+                            else -> "Respon lambat."
+                        },
+                        quality = ChannelUtils.tcpLatencyToQuality(result.latencyMs),
+                        explanation = PlainLanguageAdvisor.explainSpeedLatency(result),
+                        onExplain = onExplain,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun SignalFinderModal(
     connected: ConnectedWifiInfo,
     signalHistory: List<SignalSample>,
@@ -1515,5 +1722,41 @@ private fun SignalFinderModal(
                 }
             }
         }
+    }
+}
+
+private fun speedVerdict(downloadMbps: Double): String = when {
+    downloadMbps >= 25.0 -> "Unduh sangat lega — siap untuk 4K dan unduhan besar"
+    downloadMbps >= 10.0 -> "Unduh cukup untuk streaming HD dan kerja daring"
+    downloadMbps >= 1.0 -> "Unduh lambat — nonton HD bisa tersendat"
+    else -> "Unduh nyaris gagal — coba ulangi dekat router"
+}
+
+/** Compact security notice for the network the phone is currently joined to. */
+@Composable
+private fun ConnectedSecurityStrip(warning: ConfigWarning) {
+    val semantic = LocalSemanticColors.current
+    val tint = semantic.colorFor(warning.severity)
+    LeftAccentStrip(accentColor = tint) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = AirWaveIcons.Warning,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = warning.title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = tint
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = warning.message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }

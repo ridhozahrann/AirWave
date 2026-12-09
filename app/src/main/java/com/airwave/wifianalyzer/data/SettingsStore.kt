@@ -20,10 +20,12 @@ class SettingsStore(context: Context) {
             .getOrDefault(ThemePreference.SYSTEM)
         val customPingHost = prefs.getString(KEY_CUSTOM_PING_HOST, "") ?: ""
         val hideUnsupported6Ghz = prefs.getBoolean(KEY_HIDE_UNSUPPORTED_6GHZ, true)
+        val autoRefreshEnabled = prefs.getBoolean(KEY_AUTO_REFRESH, false)
         return AppSettings(
             theme = theme,
             customPingHost = customPingHost,
-            hideUnsupported6Ghz = hideUnsupported6Ghz
+            hideUnsupported6Ghz = hideUnsupported6Ghz,
+            autoRefreshEnabled = autoRefreshEnabled
         )
     }
 
@@ -32,6 +34,7 @@ class SettingsStore(context: Context) {
             putString(KEY_THEME, settings.theme.name)
             putString(KEY_CUSTOM_PING_HOST, settings.customPingHost)
             putBoolean(KEY_HIDE_UNSUPPORTED_6GHZ, settings.hideUnsupported6Ghz)
+            putBoolean(KEY_AUTO_REFRESH, settings.autoRefreshEnabled)
         }
     }
 
@@ -84,5 +87,6 @@ class SettingsStore(context: Context) {
         private const val KEY_CUSTOM_PING_HOST = "custom_ping_host"
         private const val KEY_HIDE_UNSUPPORTED_6GHZ = "hide_unsupported_6ghz"
         private const val KEY_BEFORE_SNAPSHOT = "before_snapshot"
+        private const val KEY_AUTO_REFRESH = "auto_refresh"
     }
 }
