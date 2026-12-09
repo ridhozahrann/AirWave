@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.airwave.wifianalyzer.domain.ChannelUtils
 import com.airwave.wifianalyzer.domain.model.SignalSample
 import com.airwave.wifianalyzer.ui.theme.LocalSemanticColors
 
@@ -32,7 +33,11 @@ fun SignalHistoryChart(
     val semantic = LocalSemanticColors.current
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val lineColor = semantic.good
+    // Colour follows the semantic system: a weak signal draws red instead of
+    // always-green, matching every other readout in the app.
+    val lineColor = semantic.colorFor(
+        ChannelUtils.rssiToQuality(samples.lastOrNull()?.rssiDbm ?: -100)
+    )
     val textMeasurer = rememberTextMeasurer()
     val axisStyle = remember(labelColor) {
         TextStyle(

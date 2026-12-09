@@ -36,7 +36,9 @@ data class ConnectedWifiInfo(
     val channelWidthMhz: Int?,
     val securityType: String,
     val gatewayIp: String?,
-    val ipAddress: String?
+    val ipAddress: String?,
+    /** DNS servers handed out by the router/DHCP; empty when unknown. */
+    val dnsServers: List<String> = emptyList()
 )
 
 data class ScannedWifiAp(

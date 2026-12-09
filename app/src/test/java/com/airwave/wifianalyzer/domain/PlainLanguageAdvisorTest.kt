@@ -1,7 +1,9 @@
 package com.airwave.wifianalyzer.domain
 
 import com.airwave.wifianalyzer.domain.model.ConnectedWifiInfo
+import com.airwave.wifianalyzer.domain.model.SpeedTestResult
 import com.airwave.wifianalyzer.domain.model.WifiBand
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -30,7 +32,16 @@ class PlainLanguageAdvisorTest {
             PlainLanguageAdvisor.explainGatewayPing(null),
             PlainLanguageAdvisor.explainInternetPing(null),
             PlainLanguageAdvisor.explainJitter(null),
-            PlainLanguageAdvisor.explainPacketLoss(null)
+            PlainLanguageAdvisor.explainPacketLoss(null),
+            PlainLanguageAdvisor.explainLocalAddress(info),
+            PlainLanguageAdvisor.explainDns(info),
+            PlainLanguageAdvisor.explainDownloadSpeed(null),
+            PlainLanguageAdvisor.explainUploadSpeed(null),
+            PlainLanguageAdvisor.explainSpeedLatency(null),
+            PlainLanguageAdvisor.explainDownloadSpeed(SpeedTestResult(48.0, 12.0, 25.0)),
+            PlainLanguageAdvisor.explainDownloadSpeed(SpeedTestResult(0.4, 0.2, null)),
+            PlainLanguageAdvisor.explainUploadSpeed(SpeedTestResult(3.0, 2.0, 90.0)),
+            PlainLanguageAdvisor.explainSpeedLatency(SpeedTestResult(60.0, 10.0, null))
         )
 
         explanations.forEach { exp ->
@@ -39,6 +50,28 @@ class PlainLanguageAdvisorTest {
             assertTrue(exp.analogy.isNotBlank())
             assertTrue(exp.actionTips.isNotEmpty())
         }
+    }
+
+    @Test
+    fun `frequency explanation never shows 0 MHz when the value is unknown`() {
+        val unknown = ConnectedWifiInfo(
+            ssid = "HomeNet",
+            bssid = null,
+            rssiDbm = -60,
+            linkSpeedMbps = 0,
+            frequencyMhz = 0,
+            channel = 0,
+            band = WifiBand.UNKNOWN,
+            channelWidthMhz = null,
+            securityType = "Terhubung",
+            gatewayIp = null,
+            ipAddress = null
+        )
+
+        val explanation = PlainLanguageAdvisor.explainFrequency(unknown)
+        assertFalse(explanation.title.contains("0 MHz"))
+        assertFalse(explanation.shortSummary.contains("0 MHz"))
+        assertTrue(explanation.shortSummary.contains("belum terbaca"))
     }
 
     @Test

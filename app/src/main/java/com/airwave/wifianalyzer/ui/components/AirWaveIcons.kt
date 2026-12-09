@@ -282,6 +282,41 @@ object AirWaveIcons {
         }
     }
 
+    /** Sliders-style "settings" glyph: three tracks with adjustable knobs. */
+    val Settings: ImageVector by lazy {
+        vectorIcon("Settings") {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(3f, 6f)
+                horizontalLineTo(21f)
+                moveTo(3f, 12f)
+                horizontalLineTo(21f)
+                moveTo(3f, 18f)
+                horizontalLineTo(21f)
+            }
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9f, 4f)
+                arcToRelative(2f, 2f, 0f, true, true, 0f, 4f)
+                arcToRelative(2f, 2f, 0f, true, true, 0f, -4f)
+                moveTo(15f, 10f)
+                arcToRelative(2f, 2f, 0f, true, true, 0f, 4f)
+                arcToRelative(2f, 2f, 0f, true, true, 0f, -4f)
+                moveTo(7f, 16f)
+                arcToRelative(2f, 2f, 0f, true, true, 0f, 4f)
+                arcToRelative(2f, 2f, 0f, true, true, 0f, -4f)
+            }
+        }
+    }
+
     val ChevronUp: ImageVector by lazy {
         vectorIcon("ChevronUp") {
             path(

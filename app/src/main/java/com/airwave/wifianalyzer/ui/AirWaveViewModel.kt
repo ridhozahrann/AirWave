@@ -8,19 +8,27 @@ import com.airwave.wifianalyzer.BuildConfig
 import com.airwave.wifianalyzer.data.LatencyTestProgress
 import com.airwave.wifianalyzer.data.NetworkHealthTester
 import com.airwave.wifianalyzer.data.ReportExporter
+import com.airwave.wifianalyzer.data.ScanHistoryStore
 import com.airwave.wifianalyzer.data.ScanTriggerResult
+import com.airwave.wifianalyzer.data.SettingsStore
+import com.airwave.wifianalyzer.data.SpeedTester
 import com.airwave.wifianalyzer.data.UpdateChecker
 import com.airwave.wifianalyzer.data.WalkTestStore
 import com.airwave.wifianalyzer.data.WifiRepository
 import com.airwave.wifianalyzer.data.WifiSnapshot
 import com.airwave.wifianalyzer.domain.ChannelAnalyzer
+import com.airwave.wifianalyzer.domain.RelativeTime
 import com.airwave.wifianalyzer.domain.model.AppUpdateInfo
 import com.airwave.wifianalyzer.domain.model.ChannelAnalysisResult
 import com.airwave.wifianalyzer.domain.model.ConnectedWifiInfo
 import com.airwave.wifianalyzer.domain.model.LatencyProbeResult
 import com.airwave.wifianalyzer.domain.model.LocationPermissionLevel
+import com.airwave.wifianalyzer.domain.model.ScanHistoryEntry
 import com.airwave.wifianalyzer.domain.model.ScannedWifiAp
 import com.airwave.wifianalyzer.domain.model.SignalSample
+import com.airwave.wifianalyzer.domain.model.SpeedTestProgress
+import com.airwave.wifianalyzer.domain.model.SpeedTestResult
+import com.airwave.wifianalyzer.domain.model.ThemeMode
 import com.airwave.wifianalyzer.domain.model.UpdateCheckResult
 import com.airwave.wifianalyzer.domain.model.WalkTestPoint
 import com.airwave.wifianalyzer.domain.model.WifiBand
@@ -60,13 +68,26 @@ data class AirWaveUiState(
     val latencyResult: LatencyProbeResult? = null,
     /** Gateway the current latency result belongs to, so stale pings are not reused. */
     val latencyGatewayIp: String? = null,
+    val latencyTestedAtMillis: Long? = null,
+    /** Human-readable age of [latencyResult], refreshed by the 5s label ticker. */
+    val latencyResultAge: String? = null,
+    val isTestingSpeed: Boolean = false,
+    val speedProgress: SpeedTestProgress? = null,
+    val speedResult: SpeedTestResult? = null,
+    val speedTestedAtMillis: Long? = null,
+    /** Human-readable age of [speedResult], refreshed by the 5s label ticker. */
+    val speedResultAge: String? = null,
     val signalHistory: List<SignalSample> = emptyList(),
     val walkTestPoints: List<WalkTestPoint> = emptyList(),
+    val scanHistory: List<ScanHistoryEntry> = emptyList(),
     val updateInfo: AppUpdateInfo? = null,
     val isCheckingUpdate: Boolean = false,
     val isDownloadingUpdate: Boolean = false,
     val updateMessage: String? = null,
-    val actionMessage: String? = null
+    val actionMessage: String? = null,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    /** Periodic scan every minute while the app is visible (opt-in). */
+    val isAutoRefreshEnabled: Boolean = false
 )
 
 sealed interface AirWaveEvent {
@@ -79,36 +100,43 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
 
     private val repository = WifiRepository(application.applicationContext)
     private val healthTester = NetworkHealthTester()
+    private val speedTester = SpeedTester()
     private val updateChecker = UpdateChecker(application.applicationContext)
     private val walkTestStore = WalkTestStore(application.applicationContext)
+    private val scanHistoryStore = ScanHistoryStore(application.applicationContext)
+    private val settingsStore = SettingsStore(application.applicationContext)
 
-    private val _uiState = MutableStateFlow(AirWaveUiState(walkTestPoints = walkTestStore.load()))
+    private val _uiState = MutableStateFlow(
+        AirWaveUiState(
+            walkTestPoints = walkTestStore.load(),
+            scanHistory = scanHistoryStore.load(),
+            themeMode = settingsStore.loadThemeMode(),
+            isAutoRefreshEnabled = settingsStore.loadAutoRefresh()
+        )
+    )
     val uiState: StateFlow<AirWaveUiState> = _uiState.asStateFlow()
 
     private val _events = MutableSharedFlow<AirWaveEvent>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
 
     private var latencyJob: Job? = null
+    private var speedJob: Job? = null
     private var observeJob: Job? = null
+    private var labelTickerJob: Job? = null
+    private var autoRefreshJob: Job? = null
     private var initialBandSynced = false
     private var lastAppliedSequence = 0L
 
+    /**
+     * When the user pressed "Pindai" and our own 4-scans-per-2-minutes window
+     * rejected it. The next snapshot would otherwise clear the notice within a
+     * second (RSSI broadcasts arrive about once per second) before the user
+     * could read it, so the notice is kept alive for a short TTL.
+     */
+    private var localThrottleAtMillis = 0L
+
     init {
         startWifiObservation()
-        // Refresh the relative "last updated" label every 5 seconds cleanly
-        viewModelScope.launch {
-            while (true) {
-                delay(5_000L)
-                _uiState.update { state ->
-                    state.copy(
-                        lastUpdatedLabel = formatLastUpdated(
-                            state.lastScanUpdatedMillis,
-                            state.scanResults.isNotEmpty()
-                        )
-                    )
-                }
-            }
-        }
     }
 
     fun startWifiObservation() {
@@ -118,11 +146,38 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                 applySnapshot(snapshot)
             }
         }
+        // Refresh the relative "last updated" label every 5 seconds, but only
+        // while the app is visible: stopWifiObservation() cancels the ticker.
+        if (labelTickerJob?.isActive != true) {
+            labelTickerJob = viewModelScope.launch {
+                while (true) {
+                    delay(5_000L)
+                    _uiState.update { state ->
+                        state.copy(
+                            lastUpdatedLabel = formatLastUpdated(
+                                state.lastScanUpdatedMillis,
+                                state.scanResults.isNotEmpty()
+                            ),
+                            // Result ages tick along with the "last updated" label so
+                            // "Tes 3 menit lalu" stays truthful without extra timers.
+                            latencyResultAge = formatAge(state.latencyTestedAtMillis),
+                            speedResultAge = formatAge(state.speedTestedAtMillis)
+                        )
+                    }
+                }
+            }
+        }
+        // Opt-in periodic scan; starts only while observation is active.
+        syncAutoRefreshJob()
     }
 
     fun stopWifiObservation() {
         observeJob?.cancel()
         observeJob = null
+        labelTickerJob?.cancel()
+        labelTickerJob = null
+        autoRefreshJob?.cancel()
+        autoRefreshJob = null
     }
 
     fun onResumeRefresh() {
@@ -146,6 +201,7 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             when (withContext(Dispatchers.IO) { repository.triggerScan() }) {
                 ScanTriggerResult.STARTED -> {
+                    localThrottleAtMillis = 0L
                     _uiState.update {
                         it.copy(
                             isThrottled = false,
@@ -155,18 +211,44 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
                 ScanTriggerResult.THROTTLED -> {
+                    localThrottleAtMillis = System.currentTimeMillis()
                     _uiState.update {
                         it.copy(
                             isThrottled = true,
                             isScanning = false,
-                            throttleMessage = "Pemindaian ditahan sementara oleh Android (batas sistem 4x per 2 menit). Menampilkan hasil terbaru yang tersedia."
+                            throttleMessage = THROTTLE_MESSAGE
                         )
                     }
                 }
-                ScanTriggerResult.NO_PERMISSION,
-                ScanTriggerResult.LOCATION_OFF,
+                // A pull-to-refresh that silently does nothing feels broken, so
+                // every rejected scan now explains itself through the shared
+                // action message (shown as a snackbar on any tab).
+                ScanTriggerResult.NO_PERMISSION -> {
+                    onResumeRefresh()
+                    _uiState.update {
+                        it.copy(
+                            actionMessage = "Pemindaian dibatalkan: izin lokasi presisi " +
+                                "belum diberikan. Berikan izin lalu coba lagi."
+                        )
+                    }
+                }
+                ScanTriggerResult.LOCATION_OFF -> {
+                    onResumeRefresh()
+                    _uiState.update {
+                        it.copy(
+                            actionMessage = "Pemindaian dibatalkan: lokasi sistem masih mati. " +
+                                "Aktifkan lokasi lalu coba lagi."
+                        )
+                    }
+                }
                 ScanTriggerResult.WIFI_DISABLED -> {
                     onResumeRefresh()
+                    _uiState.update {
+                        it.copy(
+                            actionMessage = "Pemindaian dibatalkan: Wi-Fi belum aktif. " +
+                                "Nyalakan Wi-Fi lalu coba lagi."
+                        )
+                    }
                 }
             }
         }
@@ -209,7 +291,9 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                         isTestingLatency = false,
                         latencyProgress = null,
                         latencyResult = result,
-                        latencyGatewayIp = gatewayIp
+                        latencyGatewayIp = gatewayIp,
+                        latencyTestedAtMillis = System.currentTimeMillis(),
+                        latencyResultAge = "baru saja"
                     )
                 }
             } catch (_: CancellationException) {
@@ -239,6 +323,54 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                 isTestingLatency = false,
                 latencyProgress = null
             )
+        }
+    }
+
+    fun runSpeedTest() {
+        if (_uiState.value.isTestingSpeed) return
+        speedJob?.cancel()
+        speedJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isTestingSpeed = true,
+                    speedProgress = SpeedTestProgress("Menyiapkan tes…", 0f)
+                )
+            }
+            try {
+                val result = speedTester.run { progress ->
+                    _uiState.update { it.copy(speedProgress = progress) }
+                }
+                _uiState.update {
+                    it.copy(
+                        isTestingSpeed = false,
+                        speedProgress = null,
+                        speedResult = result,
+                        speedTestedAtMillis = System.currentTimeMillis(),
+                        speedResultAge = "baru saja"
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(isTestingSpeed = false, speedProgress = null)
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isTestingSpeed = false,
+                        speedProgress = null,
+                        actionMessage = "Tes kecepatan gagal: " +
+                            (e.message ?: "tidak bisa menghubungi server tes.")
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelSpeedTest() {
+        speedJob?.cancel()
+        speedJob = null
+        _uiState.update {
+            it.copy(isTestingSpeed = false, speedProgress = null)
         }
     }
 
@@ -335,7 +467,8 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                         connected = current.connected,
                         scanResults = current.scanResults,
                         analysis = current.selectedBandAnalysis,
-                        walkTestPoints = current.walkTestPoints
+                        walkTestPoints = current.walkTestPoints,
+                        scanHistory = current.scanHistory
                     )
                 }
                 _events.emit(AirWaveEvent.ShareFile(uri, "text/csv"))
@@ -389,8 +522,48 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(walkTestPoints = emptyList()) }
     }
 
+    fun clearScanHistory() {
+        scanHistoryStore.clear()
+        _uiState.update { it.copy(scanHistory = emptyList()) }
+    }
+
     fun dismissActionMessage() {
         _uiState.update { it.copy(actionMessage = null) }
+    }
+
+    /** Persists and applies the light/dark theme choice. */
+    fun setThemeMode(mode: ThemeMode) {
+        settingsStore.saveThemeMode(mode)
+        _uiState.update { it.copy(themeMode = mode) }
+    }
+
+    /** Persists and applies the opt-in periodic scan. */
+    fun setAutoRefreshEnabled(enabled: Boolean) {
+        settingsStore.saveAutoRefresh(enabled)
+        _uiState.update { it.copy(isAutoRefreshEnabled = enabled) }
+        syncAutoRefreshJob()
+    }
+
+    /**
+     * Starts/stops the periodic scan. One scan per minute stays well under
+     * Android's 4-per-2-minutes foreground throttle; any rejection stays
+     * silent because the regular banners already explain the reason.
+     */
+    private fun syncAutoRefreshJob() {
+        if (!_uiState.value.isAutoRefreshEnabled || observeJob?.isActive != true) {
+            autoRefreshJob?.cancel()
+            autoRefreshJob = null
+            return
+        }
+        if (autoRefreshJob?.isActive == true) return
+        autoRefreshJob = viewModelScope.launch {
+            while (true) {
+                delay(AUTO_REFRESH_INTERVAL_MS)
+                runCatching {
+                    withContext(Dispatchers.IO) { repository.triggerScan() }
+                }
+            }
+        }
     }
 
     /** Surfaces a one-off message (for example, a failed system intent). */
@@ -413,6 +586,10 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
         if (networkChanged) {
             latencyJob?.cancel()
             latencyJob = null
+            // A speed test measures the *current* link; results from the old
+            // network must not linger after switching Wi-Fi networks.
+            speedJob?.cancel()
+            speedJob = null
         }
 
         val connectedBand = snapshot.connected?.band
@@ -434,6 +611,24 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
         )
 
         val now = System.currentTimeMillis()
+        val localThrottleActive = localThrottleAtMillis > 0L &&
+            now - localThrottleAtMillis < LOCAL_THROTTLE_TTL_MS
+        val newScanMillis = updatedMillis?.takeIf { millis ->
+            millis != previous.lastScanUpdatedMillis && snapshot.scanResults.isNotEmpty()
+        }
+        val scanHistory = if (newScanMillis != null) {
+            scanHistoryStore.append(
+                ScanHistoryEntry(
+                    timestampMillis = newScanMillis,
+                    apCount = snapshot.scanResults.size,
+                    connectedSsid = snapshot.connected?.ssid,
+                    connectedRssiDbm = snapshot.connected?.rssiDbm,
+                    connectedChannel = snapshot.connected?.channel
+                )
+            )
+        } else {
+            previous.scanHistory
+        }
         val history = if (snapshot.connected != null) {
             val last = previous.signalHistory.lastOrNull()
             if (last == null || now - last.timestampMillis >= 5_000L) {
@@ -458,19 +653,28 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                 selectedBandAnalysis = analysis,
                 lastScanUpdatedMillis = updatedMillis,
                 lastUpdatedLabel = formatLastUpdated(updatedMillis, snapshot.scanResults.isNotEmpty()),
-                isThrottled = snapshot.isThrottled,
+                isThrottled = localThrottleActive || snapshot.isThrottled,
                 isScanning = snapshot.isScanning,
                 throttleMessage = when {
+                    snapshot.isScanning -> "Sedang memindai Wi-Fi sekitar…"
+                    localThrottleActive -> state.throttleMessage ?: THROTTLE_MESSAGE
                     snapshot.isThrottled -> state.throttleMessage
                         ?: "Android membatasi pemindaian otomatis (maks. 4x per 2 menit) untuk hemat baterai."
-                    snapshot.isScanning -> "Sedang memindai Wi-Fi sekitar…"
                     else -> null
                 },
                 isTestingLatency = if (networkChanged) false else state.isTestingLatency,
                 latencyProgress = if (networkChanged) null else state.latencyProgress,
                 latencyResult = if (networkChanged) null else state.latencyResult,
                 latencyGatewayIp = if (networkChanged) null else state.latencyGatewayIp,
-                signalHistory = history
+                latencyTestedAtMillis = if (networkChanged) null else state.latencyTestedAtMillis,
+                latencyResultAge = if (networkChanged) null else state.latencyResultAge,
+                isTestingSpeed = if (networkChanged) false else state.isTestingSpeed,
+                speedProgress = if (networkChanged) null else state.speedProgress,
+                speedResult = if (networkChanged) null else state.speedResult,
+                speedTestedAtMillis = if (networkChanged) null else state.speedTestedAtMillis,
+                speedResultAge = if (networkChanged) null else state.speedResultAge,
+                signalHistory = history,
+                scanHistory = scanHistory
             )
         }
     }
@@ -486,20 +690,22 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
         ).joinToString("|")
     }
 
-    private fun formatLastUpdated(timestampMillis: Long?, hasScanData: Boolean): String {
-        if (timestampMillis == null) {
-            return if (hasScanData) {
-                "Terakhir diperbarui: waktu pindai tidak tersedia"
-            } else {
-                "Terakhir diperbarui: belum ada data pindai"
-            }
-        }
-        val elapsedSec = ((System.currentTimeMillis() - timestampMillis) / 1000L).coerceAtLeast(0L)
-        return when {
-            elapsedSec < 5 -> "Terakhir diperbarui: baru saja"
-            elapsedSec < 60 -> "Terakhir diperbarui: $elapsedSec detik lalu"
-            elapsedSec < 3600 -> "Terakhir diperbarui: ${elapsedSec / 60} menit lalu"
-            else -> "Terakhir diperbarui: ${elapsedSec / 3600} jam lalu"
-        }
+    private fun formatLastUpdated(timestampMillis: Long?, hasScanData: Boolean): String =
+        RelativeTime.lastUpdated(System.currentTimeMillis(), timestampMillis, hasScanData)
+
+    /** Age of a finished latency/speed test, refreshed by the label ticker. */
+    private fun formatAge(timestampMillis: Long?): String? =
+        RelativeTime.age(System.currentTimeMillis(), timestampMillis)
+
+    private companion object {
+        const val THROTTLE_MESSAGE =
+            "Pemindaian ditahan sementara oleh Android (batas sistem 4x per 2 menit). " +
+                "Menampilkan hasil terbaru yang tersedia."
+
+        /** How long the local "scan throttled" notice stays visible. */
+        const val LOCAL_THROTTLE_TTL_MS = 60_000L
+
+        /** Periodic scan interval while auto-refresh is enabled. */
+        const val AUTO_REFRESH_INTERVAL_MS = 60_000L
     }
 }

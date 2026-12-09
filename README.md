@@ -23,24 +23,36 @@ The app is written in Kotlin with Jetpack Compose and uses no third-party charti
 
 ### Connection status
 
-- Active SSID, band, channel, security type, gateway address, link speed, channel width and signal strength, with a semantic color indicator.
+- Active SSID, band, channel, security type, gateway address, local IP, DNS servers, link speed, channel width and signal strength, with a semantic color indicator.
 - Three-minute signal history so a drop can be tied to a change of position.
 - On-demand health check that pings the gateway and public DNS resolvers, measures jitter and packet loss, and separates local Wi-Fi problems from upstream or ISP problems.
 - Routers that drop ICMP or common probe ports are reported as inconclusive instead of being counted as weak Wi-Fi.
+- Optional throughput test (download/upload/latency) against Cloudflare's public speed-test endpoints, with a plain-language verdict and a data-usage note before it runs.
+- Every test result shows its age ("Terakhir tes: 3 menit lalu") so a stale reading is never mistaken for a fresh one.
 
 ### Channel analysis
 
 - Overlap curve for 2.4 GHz and density charts for 5 and 6 GHz, drawn directly on a Compose `Canvas`.
 - Congestion score and recommended channel: 1, 6 or 11 on 2.4 GHz, non-DFS channels on 5 GHz, and clear channels on 6 GHz.
 - Warning when a 40 MHz channel width is used on 2.4 GHz.
+- Preferred Scanning Channel (PSC) recommendations on 6 GHz so Wi-Fi 6E/7 clients can discover the network quickly.
+- Warning when channels 1, 6 and 11 on 2.4 GHz are all saturated, and crowded-channel warnings on 5 and 6 GHz.
+- A rolling scan history of the last 50 scans (access point count, connected SSID, channel and RSSI) shown on the Channel screen, with a trend sparkline and a "show all" toggle.
 - Sticky-AP detection when the device stays on a weak access point while a stronger one with the same SSID is available.
+- Security warnings when the connected network is Open, WEP or legacy WPA, plus a count of nearby Open/WEP networks strong enough to matter.
 - Vendor label derived from the BSSID OUI when a match exists.
 
 ### Walk test
 
 - Record signal strength at labelled locations, such as next to the router, the middle of the room and the far room.
-- Compare the strongest and weakest points and the average across the run.
-- Results are stored on the device and included in the CSV report.
+- Compare the strongest and weakest points and the average across the run, plus the best and worst gateway ping per point.
+- Results are stored on the device and included in the CSV report. Existing points can still be exported or deleted while Wi-Fi is off.
+
+### Settings
+
+- Light, dark or system theme, persisted across restarts.
+- Optional auto-refresh that rescans once a minute while the app is open, so changes in the radio environment show up without pressing the scan button.
+- Version info and a privacy note (everything runs on-device; no server, account or ads) with a shortcut to the system app settings.
 
 ### Reports and shortcuts
 
@@ -49,7 +61,7 @@ The app is written in Kotlin with Jetpack Compose and uses no third-party charti
 
 ### Updates
 
-- Checks the GitHub Releases API, downloads the published APK, verifies its SHA-256 digest and opens the system installer.
+- Checks the GitHub Releases API, downloads the published APK, verifies its SHA-256 digest and signer certificate, and opens the system installer. If installing from unknown sources is disabled, it opens the right settings page and resumes the install when you return.
 - Release builds are signed with a stable key and a monotonically increasing `versionCode`, so an update installs over the existing app without uninstalling it first.
 
 ### Glossary
@@ -67,9 +79,9 @@ The app is written in Kotlin with Jetpack Compose and uses no third-party charti
 | Component | Version |
 | --- | --- |
 | JDK | 21 |
-| Android SDK Platform | 35 |
+| Android SDK Platform | 36 |
 | Minimum Android | 8.0 (API 26) |
-| Target Android | 15 (API 35) |
+| Target Android | 16 (API 36) |
 
 ## Install
 
@@ -174,7 +186,7 @@ app/src/main/java/com/airwave/wifianalyzer/
 ## Tech stack
 
 - Kotlin 2.1 and Jetpack Compose with Material 3
-- Android Gradle Plugin 8.9, R8 minification and resource shrinking for release builds
+- Android Gradle Plugin 8.9, `compileSdk`/`targetSdk` 36, R8 minification and resource shrinking for release builds
 - Kotlin coroutines and AndroidX Lifecycle
 - JUnit 4 unit tests covering channel analysis, latency statistics, roaming detection and update version parsing
 
@@ -184,3 +196,7 @@ app/src/main/java/com/airwave/wifianalyzer/
 - [UI design and screen architecture](panduan_desain_ui_arsitektur_tampilan.md)
 
 Both documents are written in Indonesian.
+
+## License
+
+Released under the [MIT License](LICENSE).

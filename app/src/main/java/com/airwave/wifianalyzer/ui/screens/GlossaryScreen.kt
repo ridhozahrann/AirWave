@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,7 +49,9 @@ fun GlossaryScreen(
     modifier: Modifier = Modifier
 ) {
     val entries = remember(gatewayIp) { GlossaryData.entries(gatewayIp) }
-    var expandedId by remember { mutableStateOf<String?>(entries.firstOrNull()?.id) }
+    // "" means "nothing expanded"; a plain String keeps this Bundle-storable so
+    // the open entry survives rotation (rememberSaveable cannot restore null).
+    var expandedId by rememberSaveable { mutableStateOf(entries.firstOrNull()?.id ?: "") }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -102,7 +105,7 @@ fun GlossaryScreen(
                             entry = entry,
                             expanded = expandedId == entry.id,
                             onToggle = {
-                                expandedId = if (expandedId == entry.id) null else entry.id
+                                expandedId = if (expandedId == entry.id) "" else entry.id
                             }
                         )
                         if (idx < entries.lastIndex) {

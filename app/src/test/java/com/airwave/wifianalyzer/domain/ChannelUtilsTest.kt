@@ -74,4 +74,29 @@ class ChannelUtilsTest {
         assertEquals("WPA2", ChannelUtils.parseSecurityFromCapabilities("[WPA2-PSK-CCMP][ESS]"))
         assertEquals("Open", ChannelUtils.parseSecurityFromCapabilities("[ESS]"))
     }
+
+    @Test
+    fun `download and upload throughput map to semantic quality`() {
+        assertEquals(SignalQuality.GOOD, ChannelUtils.downloadToQuality(48.0))
+        assertEquals(SignalQuality.GOOD, ChannelUtils.downloadToQuality(25.0))
+        assertEquals(SignalQuality.MODERATE, ChannelUtils.downloadToQuality(24.9))
+        assertEquals(SignalQuality.MODERATE, ChannelUtils.downloadToQuality(10.0))
+        assertEquals(SignalQuality.WEAK, ChannelUtils.downloadToQuality(9.9))
+        assertEquals(SignalQuality.WEAK, ChannelUtils.downloadToQuality(0.0))
+
+        assertEquals(SignalQuality.GOOD, ChannelUtils.uploadToQuality(12.0))
+        assertEquals(SignalQuality.GOOD, ChannelUtils.uploadToQuality(10.0))
+        assertEquals(SignalQuality.MODERATE, ChannelUtils.uploadToQuality(6.0))
+        assertEquals(SignalQuality.WEAK, ChannelUtils.uploadToQuality(3.0))
+    }
+
+    @Test
+    fun `TCP latency maps to semantic quality and tolerates a failed probe`() {
+        assertEquals(SignalQuality.GOOD, ChannelUtils.tcpLatencyToQuality(35.0))
+        assertEquals(SignalQuality.GOOD, ChannelUtils.tcpLatencyToQuality(40.0))
+        assertEquals(SignalQuality.MODERATE, ChannelUtils.tcpLatencyToQuality(70.0))
+        assertEquals(SignalQuality.MODERATE, ChannelUtils.tcpLatencyToQuality(90.0))
+        assertEquals(SignalQuality.WEAK, ChannelUtils.tcpLatencyToQuality(150.0))
+        assertEquals(SignalQuality.MODERATE, ChannelUtils.tcpLatencyToQuality(null))
+    }
 }

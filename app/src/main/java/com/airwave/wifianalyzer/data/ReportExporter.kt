@@ -7,6 +7,7 @@ import com.airwave.wifianalyzer.domain.OuiLookup
 import com.airwave.wifianalyzer.domain.model.ChannelAnalysisResult
 import com.airwave.wifianalyzer.domain.model.ConnectedWifiInfo
 import com.airwave.wifianalyzer.domain.model.ScannedWifiAp
+import com.airwave.wifianalyzer.domain.model.ScanHistoryEntry
 import com.airwave.wifianalyzer.domain.model.WalkTestPoint
 import java.io.File
 import java.text.SimpleDateFormat
@@ -21,7 +22,8 @@ object ReportExporter {
         connected: ConnectedWifiInfo?,
         scanResults: List<ScannedWifiAp>,
         analysis: ChannelAnalysisResult,
-        walkTestPoints: List<WalkTestPoint>
+        walkTestPoints: List<WalkTestPoint>,
+        scanHistory: List<ScanHistoryEntry> = emptyList()
     ): Uri {
         val now = System.currentTimeMillis()
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date(now))
@@ -114,6 +116,20 @@ object ReportExporter {
                 point.gatewayPingMs?.let { String.format(Locale.ROOT, "%.1f", it) }.orEmpty(),
                 SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
                     .format(Date(point.timestampMillis))
+            )
+        }
+        row()
+
+        row("SCAN HISTORY")
+        row("Scanned at", "AP count", "Connected SSID", "Channel", "RSSI (dBm)")
+        val historyFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
+        scanHistory.forEach { entry ->
+            row(
+                historyFormat.format(Date(entry.timestampMillis)),
+                entry.apCount,
+                entry.connectedSsid.orEmpty(),
+                entry.connectedChannel ?: "",
+                entry.connectedRssiDbm ?: ""
             )
         }
 

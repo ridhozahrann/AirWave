@@ -59,6 +59,31 @@ object ChannelUtils {
         WifiBand.UNKNOWN -> "WiFi"
     }
 
+    /**
+     * Download throughput (Mbps) -> semantic quality for the speed-test panel.
+     * 25 Mbps+ comfortably streams 4K; 10 Mbps is the HD floor.
+     */
+    fun downloadToQuality(mbps: Double): SignalQuality = when {
+        mbps >= 25.0 -> SignalQuality.GOOD
+        mbps >= 10.0 -> SignalQuality.MODERATE
+        else -> SignalQuality.WEAK
+    }
+
+    /** Upload throughput (Mbps) -> semantic quality. Video calls need ~5 Mbps up. */
+    fun uploadToQuality(mbps: Double): SignalQuality = when {
+        mbps >= 10.0 -> SignalQuality.GOOD
+        mbps >= 5.0 -> SignalQuality.MODERATE
+        else -> SignalQuality.WEAK
+    }
+
+    /** TCP connect latency to the speed-test server (null = probe failed) -> quality. */
+    fun tcpLatencyToQuality(latencyMs: Double?): SignalQuality = when {
+        latencyMs == null -> SignalQuality.MODERATE
+        latencyMs <= 40.0 -> SignalQuality.GOOD
+        latencyMs <= 90.0 -> SignalQuality.MODERATE
+        else -> SignalQuality.WEAK
+    }
+
     fun parseSecurityFromCapabilities(capabilities: String): String {
         val upper = capabilities.uppercase(Locale.ROOT)
         val hasSae = upper.contains("SAE") || upper.contains("WPA3")

@@ -514,13 +514,22 @@ object ChannelAnalyzer {
             )
         }
 
+        // Same crowded-channel warning as 2.4/5 GHz: 6 GHz used to hardcode an
+        // empty list here, so a congested 6 GHz channel never warned the user.
+        val warnings = buildWarnings(
+            band = WifiBand.BAND_6_GHZ,
+            scores = scores,
+            recommendedChannel = recommendedChannel,
+            connected = connectedInBand
+        )
+
         return ChannelAnalysisResult(
             band = WifiBand.BAND_6_GHZ,
             scores = scores,
             recommendedChannel = recommendedChannel,
             recommendationTitle = recommendationTitle,
             recommendationReason = recommendationReason,
-            warnings = emptyList(),
+            warnings = warnings,
             networksInBand = networksInBand
         )
     }

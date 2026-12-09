@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,6 +20,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.airwave.wifianalyzer.domain.model.ThemeMode
 import com.airwave.wifianalyzer.ui.AirWaveApp
 import com.airwave.wifianalyzer.ui.AirWaveEvent
 import com.airwave.wifianalyzer.ui.AirWaveViewModel
@@ -63,15 +65,26 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            AirWaveTheme {
-                val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val state by viewModel.uiState.collectAsStateWithLifecycle()
+            AirWaveTheme(
+                darkTheme = when (state.themeMode) {
+                    ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                    ThemeMode.LIGHT -> false
+                    ThemeMode.DARK -> true
+                }
+            ) {
                 val lifecycleOwner = LocalLifecycleOwner.current
 
                 val permissionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestMultiplePermissions()
-                ) {
+                ) { grants ->
                     viewModel.onResumeRefresh()
-                    viewModel.requestWifiScan()
+                    // Only ask for a scan when fine location was actually
+                    // granted; otherwise the scan would be rejected again and
+                    // the user would see a pointless "scanning" flicker.
+                    if (grants[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
+                        viewModel.requestWifiScan()
+                    }
                 }
 
                 DisposableEffect(lifecycleOwner) {

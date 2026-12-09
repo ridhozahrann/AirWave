@@ -124,31 +124,41 @@ fun WalkTestScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    onAddPoint(label)
-                                    label = ""
-                                },
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text("Catat Titik")
-                            }
-                            if (points.isNotEmpty()) {
-                                OutlinedButton(
-                                    onClick = onExportCsv,
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text("Ekspor CSV")
-                                }
-                                OutlinedButton(
-                                    onClick = { showClearConfirm = true },
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text("Hapus Semua")
-                                }
-                            }
+                        Button(
+                            onClick = {
+                                onAddPoint(label)
+                                label = ""
+                            },
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("Catat Titik")
                         }
+                    }
+                }
+            }
+        }
+
+        // Export / clear stay reachable without a live connection so recorded
+        // points can still be saved or deleted while Wi-Fi is off.
+        if (points.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onExportCsv,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Ekspor CSV")
+                    }
+                    OutlinedButton(
+                        onClick = { showClearConfirm = true },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Hapus Semua")
                     }
                 }
             }
@@ -158,6 +168,13 @@ fun WalkTestScreen(
             val strongest = points.maxByOrNull { it.rssiDbm }
             val weakest = points.minByOrNull { it.rssiDbm }
             val average = points.map { it.rssiDbm }.average()
+            // PRD B.1 asks to compare signal *and* ping per point; older points
+            // recorded without a fresh latency test simply have no ping.
+            val pingEntries = points.mapNotNull { point ->
+                point.gatewayPingMs?.let { point.label to it }
+            }
+            val bestPing = pingEntries.minByOrNull { it.second }
+            val worstPing = pingEntries.maxByOrNull { it.second }
 
             item {
                 SectionEyebrow(text = "Ringkasan")
@@ -190,6 +207,48 @@ fun WalkTestScreen(
                             String.format(Locale.ROOT, "%.0f", average),
                             subtitle = "dBm"
                         )
+                    }
+
+                    if (bestPing != null && worstPing != null) {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    text = "PING TERBAIK",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "${String.format(Locale.ROOT, "%.0f", bestPing.second)} ms · ${bestPing.first}",
+                                    style = MaterialTheme.typography.bodySmall.monoTabular(),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "PING TERBURUK",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "${String.format(Locale.ROOT, "%.0f", worstPing.second)} ms · ${worstPing.first}",
+                                    style = MaterialTheme.typography.bodySmall.monoTabular(),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -319,7 +378,10 @@ private fun WalkPointRow(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "${point.ssid} · Ch ${point.channel} · $time",
+                text = point.gatewayPingMs?.let { ping ->
+                    "${point.ssid} · Ch ${point.channel} · $time · " +
+                        "${String.format(Locale.ROOT, "%.0f", ping)} ms"
+                } ?: "${point.ssid} · Ch ${point.channel} · $time",
                 style = MaterialTheme.typography.bodySmall.monoTabular(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

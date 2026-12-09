@@ -70,12 +70,12 @@ val hasReleaseSigning = releaseKeystoreFile != null &&
 
 android {
     namespace = "com.airwave.wifianalyzer"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.airwave.wifianalyzer"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
 

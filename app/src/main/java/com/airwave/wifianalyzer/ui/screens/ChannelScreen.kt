@@ -26,8 +26,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,12 +48,14 @@ import androidx.compose.ui.unit.sp
 import com.airwave.wifianalyzer.domain.ChannelUtils
 import com.airwave.wifianalyzer.domain.OuiLookup
 import com.airwave.wifianalyzer.domain.PlainLanguageAdvisor
+import com.airwave.wifianalyzer.domain.SecurityAnalyzer
 import com.airwave.wifianalyzer.domain.model.ChannelAnalysisResult
 import com.airwave.wifianalyzer.domain.model.ChannelScore
 import com.airwave.wifianalyzer.domain.model.ConfigWarning
 import com.airwave.wifianalyzer.domain.model.LocationPermissionLevel
 import com.airwave.wifianalyzer.domain.model.PlainExplanation
 import com.airwave.wifianalyzer.domain.model.RoamingSuggestion
+import com.airwave.wifianalyzer.domain.model.ScanHistoryEntry
 import com.airwave.wifianalyzer.domain.model.ScannedWifiAp
 import com.airwave.wifianalyzer.domain.model.SignalQuality
 import com.airwave.wifianalyzer.domain.model.WifiBand
@@ -58,10 +66,14 @@ import com.airwave.wifianalyzer.ui.components.LeftAccentStrip
 import com.airwave.wifianalyzer.ui.components.LocationPermissionCard
 import com.airwave.wifianalyzer.ui.components.LocationServiceOffBanner
 import com.airwave.wifianalyzer.ui.components.PreciseLocationCard
+import com.airwave.wifianalyzer.ui.components.ScanHistoryTrendChart
 import com.airwave.wifianalyzer.ui.components.SectionEyebrow
 import com.airwave.wifianalyzer.ui.theme.LocalSemanticColors
 import com.airwave.wifianalyzer.ui.theme.monoTabular
 import com.airwave.wifianalyzer.ui.theme.tabular
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun ChannelScreen(
@@ -73,6 +85,7 @@ fun ChannelScreen(
     onRequestPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenLocationSettings: () -> Unit,
+    onClearScanHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val analysis = state.selectedBandAnalysis
@@ -126,6 +139,7 @@ fun ChannelScreen(
                 )
                 ScanStatusLine(
                     lastUpdatedText = state.lastUpdatedLabel,
+                    isAutoRefreshEnabled = state.isAutoRefreshEnabled,
                     isThrottled = state.isThrottled,
                     isScanning = state.isScanning,
                     throttleNotice = state.throttleMessage,
@@ -151,6 +165,19 @@ fun ChannelScreen(
                     suggestion = suggestion,
                     onClick = { onExplain(PlainLanguageAdvisor.explainRoaming(suggestion)) }
                 )
+            }
+        }
+
+        // Security posture is band-independent, so it lives outside the
+        // per-band analysis warning list.
+        val securityWarnings = SecurityAnalyzer.analyze(state.scanResults, state.connected)
+        if (securityWarnings.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    securityWarnings.forEach { warning ->
+                        WarningStrip(warning = warning)
+                    }
+                }
             }
         }
 
@@ -246,6 +273,147 @@ fun ChannelScreen(
                 }
             }
         }
+
+        if (state.scanHistory.isNotEmpty()) {
+            item {
+                ScanHistoryCard(
+                    entries = state.scanHistory,
+                    onClear = onClearScanHistory
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScanHistoryCard(
+    entries: List<ScanHistoryEntry>,
+    onClear: () -> Unit
+) {
+    val formatter = remember {
+        SimpleDateFormat("dd MMM · HH:mm", Locale.forLanguageTag("id-ID"))
+    }
+    // The store keeps up to 50 scans; show the newest 8 until the user asks
+    // for the full list (the "(50)" label used to promise more than we showed).
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    val visible = remember(entries, showAll) {
+        if (showAll) entries.reversed() else entries.takeLast(8).reversed()
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionEyebrow(text = "Riwayat Pindai (${entries.size})")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (entries.size > 8) {
+                    TextButton(
+                        onClick = { showAll = !showAll },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text(
+                            if (showAll) "Sedikit" else "Lihat semua",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onClear,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text("Bersihkan", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column {
+                if (entries.size >= 2) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Text(
+                            text = "Tren ${minOf(entries.size, 30)} pindai terakhir",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        ScanHistoryTrendChart(entries = entries)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Batang: jumlah AP terdeteksi · Garis: sinyal HP saat dipindai",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
+                }
+                visible.forEachIndexed { idx, entry ->
+                    ScanHistoryRow(entry = entry, formatter = formatter)
+                    if (idx < visible.lastIndex) {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScanHistoryRow(
+    entry: ScanHistoryEntry,
+    formatter: SimpleDateFormat
+) {
+    val semantic = LocalSemanticColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = formatter.format(Date(entry.timestampMillis)),
+            style = MaterialTheme.typography.bodySmall.monoTabular(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = "${entry.apCount} AP",
+            style = MaterialTheme.typography.bodySmall.monoTabular().copy(
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = entry.connectedSsid?.let { ssid ->
+                val channel = entry.connectedChannel?.takeIf { it > 0 }?.let { "Ch $it" }
+                listOfNotNull(ssid, channel).joinToString(" · ")
+            } ?: "Tidak terhubung",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        entry.connectedRssiDbm?.let { rssi ->
+            Text(
+                text = "$rssi dBm",
+                style = MaterialTheme.typography.bodySmall.monoTabular().copy(
+                    fontWeight = FontWeight.Medium
+                ),
+                color = semantic.colorFor(ChannelUtils.rssiToQuality(rssi))
+            )
+        }
     }
 }
 
@@ -324,6 +492,7 @@ private fun BandTabButton(
 @Composable
 private fun ScanStatusLine(
     lastUpdatedText: String,
+    isAutoRefreshEnabled: Boolean,
     isThrottled: Boolean,
     isScanning: Boolean,
     throttleNotice: String?,
@@ -371,6 +540,13 @@ private fun ScanStatusLine(
                 Spacer(modifier = Modifier.width(5.dp))
                 Text("Pindai", style = MaterialTheme.typography.labelMedium)
             }
+        }
+        if (isAutoRefreshEnabled) {
+            Text(
+                text = "Pemindaian otomatis aktif · setiap 60 detik",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
         if (isScanning || isThrottled || throttleNotice != null) {
             Text(

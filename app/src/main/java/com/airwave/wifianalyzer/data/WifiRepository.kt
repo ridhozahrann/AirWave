@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
+import com.airwave.wifianalyzer.domain.ApMatching
 import com.airwave.wifianalyzer.domain.ChannelUtils
 import com.airwave.wifianalyzer.domain.model.ConnectedWifiInfo
 import com.airwave.wifianalyzer.domain.model.LocationPermissionLevel
@@ -418,14 +419,9 @@ class WifiRepository(private val context: Context) {
         }
 
         if (connected.ssid.startsWith("Wi-Fi Terhubung") || networks.none { it.isConnected }) {
-            val fallbackIndex = networks.indices
-                .filter { idx ->
-                    val ap = networks[idx]
-                    ap.ssid.equals(connected.ssid, ignoreCase = true) &&
-                        ap.band == connected.band &&
-                        ap.channel == connected.channel
-                }
-                .minByOrNull { idx -> kotlin.math.abs(networks[idx].rssiDbm - connected.rssiDbm) }
+            // Fallback when the real BSSID is missing from the scan list (see
+            // ApMatching for why an RSSI tolerance is required).
+            val fallbackIndex = ApMatching.findConnectedFallbackIndex(networks, connected)
 
             if (fallbackIndex != null) {
                 return networks.mapIndexed { idx, ap ->
@@ -538,6 +534,10 @@ class WifiRepository(private val context: Context) {
             ?.firstOrNull { it.address is Inet4Address }
             ?.address?.hostAddress
             ?: intToIp(dhcpInfo?.ipAddress ?: 0)
+        val dnsServers = linkProps?.dnsServers
+            ?.mapNotNull { it.hostAddress }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
 
         return ConnectedWifiInfo(
             ssid = cleanSsid,
@@ -550,7 +550,8 @@ class WifiRepository(private val context: Context) {
             channelWidthMhz = null,
             securityType = securityType,
             gatewayIp = gatewayIp,
-            ipAddress = localIp
+            ipAddress = localIp,
+            dnsServers = dnsServers
         )
     }
 
