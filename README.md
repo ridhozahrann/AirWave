@@ -27,6 +27,7 @@ The app is written in Kotlin with Jetpack Compose and uses no third-party charti
 - Three-minute signal history so a drop can be tied to a change of position.
 - On-demand health check that pings the gateway and public DNS resolvers, measures jitter and packet loss, and separates local Wi-Fi problems from upstream or ISP problems.
 - Routers that drop ICMP or common probe ports are reported as inconclusive instead of being counted as weak Wi-Fi.
+- Speed test against Cloudflare endpoints, with download, upload and latency, plus a confirmation before the ~29 MB of traffic.
 
 ### Channel analysis
 
@@ -44,7 +45,7 @@ The app is written in Kotlin with Jetpack Compose and uses no third-party charti
 
 ### Reports and shortcuts
 
-- CSV export covering the current connection, channel analysis, nearby access points and walk-test points.
+- CSV export covering the current connection, channel analysis, nearby access points, walk-test points, the latest speed test and the scan history.
 - One-tap shortcut to the router administration page, using the detected gateway address.
 
 ### Updates
@@ -101,14 +102,14 @@ On Windows PowerShell:
 `version.properties` is the source of truth for local builds:
 
 ```properties
-versionName=1.2.1
-versionCode=10201
+versionName=1.3.0
+versionCode=10300
 ```
 
 `versionCode` is derived from the semantic version as `major * 10000 + minor * 100 + patch`. A version can be overridden for a one-off build:
 
 ```bash
-./gradlew assembleRelease -PversionName=1.2.1 -PversionCode=10201
+./gradlew assembleRelease -PversionName=1.3.0 -PversionCode=10300
 ```
 
 ### Release signing
@@ -137,7 +138,7 @@ Two workflows live in `.github/workflows/`:
 3. Create and push the tag:
 
    ```bash
-   git tag -a v1.2.1 -m "Release v1.2.1"
+   git tag -a v1.3.0 -m "Release v1.3.0"
    git push origin v1.2.1
    ```
 
