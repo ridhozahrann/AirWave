@@ -322,13 +322,15 @@ class WifiRepository(private val context: Context) {
         }
     }
 
-    suspend fun getCurrentSnapshot(lastUpdatedMillis: Long?, isThrottled: Boolean): WifiSnapshot =
+    suspend fun getCurrentSnapshot(lastUpdatedMillis: Long?): WifiSnapshot =
         withContext(Dispatchers.IO) {
             val scan = readScanResults()
             buildSnapshot(
                 scanResults = scan.aps,
                 lastUpdatedMillis = scan.updatedMillis ?: lastUpdatedMillis,
-                isThrottled = isCurrentlyThrottled() || (isThrottled && throttledUntilElapsedMillis > 0L),
+                // Report the live throttle window only. Reusing a previously
+                // throttled state kept the banner alive after the window ended.
+                isThrottled = isCurrentlyThrottled(),
                 isScanning = isScanningNow()
             )
         }

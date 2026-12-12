@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -1440,6 +1441,8 @@ private fun SpeedTestPanel(
     onExplain: (PlainExplanation) -> Unit
 ) {
     val semantic = LocalSemanticColors.current
+    // A test moves about 29 MB, so never start it from a single tap.
+    var showCostDialog by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Surface(
@@ -1480,7 +1483,7 @@ private fun SpeedTestPanel(
                         }
                     } else {
                         Button(
-                            onClick = onRunTest,
+                            onClick = { showCostDialog = true },
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(if (result == null) "Mulai Tes" else "Tes Ulang")
@@ -1513,6 +1516,33 @@ private fun SpeedTestPanel(
                     )
                 }
             }
+        }
+
+        if (showCostDialog) {
+            AlertDialog(
+                onDismissRequest = { showCostDialog = false },
+                title = { Text("Jalankan tes kecepatan?") },
+                text = {
+                    Text(
+                        "Tes ini mengunduh ±25 MB dan mengunggah ±4 MB, total ±29 MB. " +
+                            "Kalau HP memakai paket data, kuotamu berkurang sebanyak itu. " +
+                            "Tes berjalan ±15 detik dan bisa dibatalkan."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showCostDialog = false
+                            onRunTest()
+                        }
+                    ) {
+                        Text("Jalankan")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showCostDialog = false }) { Text("Batal") }
+                }
+            )
         }
 
         if (result != null) {

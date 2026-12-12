@@ -7,7 +7,9 @@ import com.airwave.wifianalyzer.domain.OuiLookup
 import com.airwave.wifianalyzer.domain.model.ChannelAnalysisResult
 import com.airwave.wifianalyzer.domain.model.ConnectedWifiInfo
 import com.airwave.wifianalyzer.domain.model.LatencyProbeResult
+import com.airwave.wifianalyzer.domain.model.ScanHistoryEntry
 import com.airwave.wifianalyzer.domain.model.ScannedWifiAp
+import com.airwave.wifianalyzer.domain.model.SpeedTestResult
 import com.airwave.wifianalyzer.domain.model.WalkTestPoint
 import java.io.File
 import java.text.SimpleDateFormat
@@ -23,7 +25,9 @@ object ReportExporter {
         scanResults: List<ScannedWifiAp>,
         analysis: ChannelAnalysisResult,
         walkTestPoints: List<WalkTestPoint>,
-        latencyResult: LatencyProbeResult? = null
+        latencyResult: LatencyProbeResult? = null,
+        speedTestResult: SpeedTestResult? = null,
+        scanHistory: List<ScanHistoryEntry> = emptyList()
     ): Uri {
         val now = System.currentTimeMillis()
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date(now))
@@ -105,6 +109,34 @@ object ReportExporter {
             )
         }
         row()
+
+        if (speedTestResult != null) {
+            row("SPEED TEST")
+            row("Download (Mbps)", "Upload (Mbps)", "Latency to resolver (ms)")
+            row(
+                String.format(Locale.ROOT, "%.1f", speedTestResult.downloadMbps),
+                String.format(Locale.ROOT, "%.1f", speedTestResult.uploadMbps),
+                speedTestResult.latencyMs?.let { String.format(Locale.ROOT, "%.1f", it) }
+                    ?: "Tidak terukur"
+            )
+            row()
+        }
+
+        if (scanHistory.isNotEmpty()) {
+            row("SCAN HISTORY")
+            row("Scanned at", "Access points", "Connected SSID", "RSSI (dBm)", "Channel")
+            val timeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
+            scanHistory.forEach { entry ->
+                row(
+                    timeFormat.format(Date(entry.timestampMillis)),
+                    entry.apCount,
+                    entry.connectedSsid.orEmpty(),
+                    entry.connectedRssiDbm ?: "",
+                    entry.connectedChannel ?: ""
+                )
+            }
+            row()
+        }
 
         row("SCANNED NETWORKS (ALL BANDS)")
         row("Band", "SSID", "BSSID", "Vendor hint", "RSSI (dBm)", "Channel", "Width (MHz)", "Security", "Connected")

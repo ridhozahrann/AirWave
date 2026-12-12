@@ -5,18 +5,61 @@ import androidx.core.content.edit
 import com.airwave.wifianalyzer.domain.model.ScanHistoryEntry
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executors
 
 /**
  * Persists a short rolling history of completed scans (newest last).
- * Writes are de-duplicated by scan timestamp so repeated UI snapshots do not
- * create duplicate rows.
+ *
+ * The list is held in memory and written to disk on a single background
+ * thread, so callers never block the UI thread with JSON encoding or
+ * SharedPreferences work. Writes are de-duplicated by scan timestamp so
+ * repeated UI snapshots do not create duplicate rows.
  */
 class ScanHistoryStore(context: Context) {
 
     private val prefs = context.applicationContext
         .getSharedPreferences("airwave_scan_history", Context.MODE_PRIVATE)
 
+    private val cache = mutableListOf<ScanHistoryEntry>()
+    private var loadedFromDisk = false
+
+    private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "airwave-scan-history").apply { isDaemon = true }
+    }
+
+    @Synchronized
     fun load(): List<ScanHistoryEntry> {
+        ensureLoaded()
+        return cache.toList()
+    }
+
+    @Synchronized
+    fun append(entry: ScanHistoryEntry): List<ScanHistoryEntry> {
+        ensureLoaded()
+        if (cache.lastOrNull()?.timestampMillis != entry.timestampMillis) {
+            cache.add(entry)
+            while (cache.size > MAX_ENTRIES) {
+                cache.removeAt(0)
+            }
+            persistAsync(cache.toList())
+        }
+        return cache.toList()
+    }
+
+    @Synchronized
+    fun clear() {
+        ensureLoaded()
+        cache.clear()
+        ioExecutor.execute { runCatching { prefs.edit { remove(KEY_ENTRIES) } } }
+    }
+
+    private fun ensureLoaded() {
+        if (loadedFromDisk) return
+        cache.addAll(readFromDisk())
+        loadedFromDisk = true
+    }
+
+    private fun readFromDisk(): List<ScanHistoryEntry> {
         val raw = prefs.getString(KEY_ENTRIES, null) ?: return emptyList()
         return runCatching {
             val array = JSONArray(raw)
@@ -38,19 +81,14 @@ class ScanHistoryStore(context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    fun append(entry: ScanHistoryEntry): List<ScanHistoryEntry> {
-        val current = load()
-        if (current.lastOrNull()?.timestampMillis == entry.timestampMillis) return current
-        val updated = (current + entry).takeLast(MAX_ENTRIES)
-        save(updated)
-        return updated
+    private fun persistAsync(entries: List<ScanHistoryEntry>) {
+        val payload = encode(entries)
+        ioExecutor.execute {
+            runCatching { prefs.edit { putString(KEY_ENTRIES, payload) } }
+        }
     }
 
-    fun clear() {
-        prefs.edit { remove(KEY_ENTRIES) }
-    }
-
-    private fun save(entries: List<ScanHistoryEntry>) {
+    private fun encode(entries: List<ScanHistoryEntry>): String {
         val array = JSONArray()
         entries.forEach { entry ->
             array.put(
@@ -63,7 +101,7 @@ class ScanHistoryStore(context: Context) {
                 }
             )
         }
-        prefs.edit { putString(KEY_ENTRIES, array.toString()) }
+        return array.toString()
     }
 
     private fun JSONObject.optNullableInt(key: String): Int? =

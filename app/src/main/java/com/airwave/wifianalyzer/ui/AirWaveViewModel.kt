@@ -251,8 +251,7 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val current = _uiState.value
             val snapshot = repository.getCurrentSnapshot(
-                lastUpdatedMillis = current.lastScanUpdatedMillis,
-                isThrottled = current.isThrottled
+                lastUpdatedMillis = current.lastScanUpdatedMillis
             )
             applySnapshot(snapshot)
         }
@@ -599,7 +598,9 @@ class AirWaveViewModel(application: Application) : AndroidViewModel(application)
                         scanResults = current.scanResults,
                         analysis = current.selectedBandAnalysis,
                         walkTestPoints = current.walkTestPoints,
-                        latencyResult = current.latencyResult
+                        latencyResult = current.latencyResult,
+                        speedTestResult = current.speedResult,
+                        scanHistory = current.scanHistory
                     )
                 }
                 _events.emit(AirWaveEvent.ShareFile(uri, "text/csv"))

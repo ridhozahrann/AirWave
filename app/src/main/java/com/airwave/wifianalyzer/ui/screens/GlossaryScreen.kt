@@ -63,9 +63,9 @@ private val GlossaryFilterTags = listOf(
 fun GlossaryScreen(
     gatewayIp: String?,
     onOpenRouterAdmin: () -> Unit,
+    modifier: Modifier = Modifier,
     initialExpandedId: String? = null,
-    onInitialExpandedConsumed: () -> Unit = {},
-    modifier: Modifier = Modifier
+    onInitialExpandedConsumed: () -> Unit = {}
 ) {
     val entries = remember(gatewayIp) { GlossaryData.entries(gatewayIp) }
     var expandedId by remember { mutableStateOf(initialExpandedId ?: entries.firstOrNull()?.id) }

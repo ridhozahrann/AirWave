@@ -401,11 +401,20 @@ fun ChannelScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
 
+                        // Filter (what to show) and sort (how to order) are two
+                        // different actions. They used to share one row of pills,
+                        // which made the sort pill look like a filter. Split them
+                        // into labelled rows so the difference is obvious.
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Text(
+                                text = "Filter:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(end = 8.dp)
+                            )
                             FlowRow(
                                 modifier = Modifier.weight(1f),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -441,10 +450,21 @@ fun ChannelScreen(
                                     }
                                 )
                             }
-                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Urutkan:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(end = 8.dp)
+                            )
                             FilterChipPill(
-                                label = if (nearbySort == NearbySort.RSSI_DESC) "Urut: dBm" else "Urut: Ch",
-                                selected = false,
+                                label = if (nearbySort == NearbySort.RSSI_DESC) "Sinyal terkuat dulu" else "Channel terkecil dulu",
+                                selected = true,
                                 onClick = {
                                     nearbySort = if (nearbySort == NearbySort.RSSI_DESC) {
                                         NearbySort.CHANNEL_ASC
